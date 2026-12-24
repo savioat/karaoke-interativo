@@ -46,6 +46,8 @@ export interface CatalogSong {
   lastPlayedAt: string | null;
   createdAt: string;
   analysis: SongAnalysis | null;
+  offlineCached?: boolean;
+  offlineSizeBytes?: number;
 }
 
 export interface YouTubeSearchResult {
@@ -57,7 +59,14 @@ export interface YouTubeSearchResult {
   durationSec: number;
   thumbnailUrl: string;
   isCataloged: boolean;
+  offlineCached?: boolean;
   existingCatalogMatch?: CatalogSong;
+}
+
+export interface OfflineCacheStatus {
+  totalCachedSongs: number;
+  totalSizeBytes: number;
+  cachedVideoIds: string[];
 }
 
 export type QueueItemStatus =
@@ -80,11 +89,24 @@ export interface QueueItem {
   userName: string;
   userAvatarEmoji: string;
   userAvatarColor: string;
+  duetUserId?: string | null;
+  duetUserName?: string | null;
+  duetUserAvatarEmoji?: string | null;
+  duetUserAvatarColor?: string | null;
   pitchSemitones: number;
+  tempoRate: number; // 0.75 .. 1.25
+  offlineCached?: boolean;
   status: QueueItemStatus;
   championshipId?: string | null;
   championshipMatchId?: string | null;
   addedAt: string;
+}
+
+export interface DuetScoreResult {
+  isDuet: boolean;
+  combined: ScoreBreakdown;
+  singer1: ScoreBreakdown;
+  singer2?: ScoreBreakdown | null;
 }
 
 export interface ScoreBreakdown {

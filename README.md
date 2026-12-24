@@ -42,7 +42,10 @@ O projeto combina mixer de áudio em tempo real com modo automático, ajuste de 
 - **Catálogo compartilhado no Git (`catalog/songs/`):** Salva a análise acústica (tom, BPM, volume LUFS e mapa de energia) em arquivos JSON pequenos. Se outra pessoa pesquisar uma versão diferente da mesma música, o sistema sugere usar a versão já testada do histórico.
 - **Microfone do computador + Smartphone na rede local:** Captação ao vivo via **WebRTC** com botão **Segurar para Cantar** (estilo WhatsApp, 0 ms para abrir), opção **Travar Ligado**, **Modo Canto** (não corta notas sustentadas) e auto-recuperação.
 - **Mixer completo com Modo Automático:** Controla volume da música, microfone do notebook e microfones de smartphones, aplica *auto-ducking* quando o cantor canta, normaliza o volume entre vídeos (LUFS) e inclui proteção **Anti-Microfonia**.
-- **Ajuste de Tom e Sync:** Transpõe a música de `-6` a `+6` semitons em tempo real sem mudar a velocidade e permite calibrar atrasos de áudio, vídeo e microfone.
+- **Ajuste de Tom, Andamento (Tempo) e Voz Guia:** Transpõe a música de `-6` a `+6` semitons, altera a velocidade de `75%` a `125%` preservando o tom e regula a presença da voz central (Voz Guia Mid/Side) em tempo real.
+- **Modo Dueto (2+ microfones):** Permite cantar em dupla com avaliação individual e nota da dupla (usando 2 smartphones ou notebook + smartphone), registrando notas para ambos os perfis.
+- **Música ambiente entre faixas (Filler Music):** Toca som lounge suave sintetizado localmente nos intervalos entre apresentações, com fade-out automático ao iniciar uma música.
+- **Cache local (Modo Offline):** Permite pré-baixar músicas do histórico para tocar sem internet, exibe selo **Offline OK** e ativa busca offline automática se a conexão cair.
 - **Fila inteligente e controle remoto Admin:** Aplica rotação justa automaticamente e permite que Admins iniciem, pausem, reiniciem, finalizem para nota, pulem, troquem o cantor e reordenem a fila pelo computador ou smartphone.
 - **Alertas de vez e ranking no celular:** Envia alerta visual, sonoro e com vibração no smartphone quando chega a vez do cantor e exibe o ranking ao vivo.
 - **Sugestão de músicas:** Recomenda faixas com base no histórico do perfil, afinidade de artistas, ritmo e músicas populares da festa.
@@ -284,7 +287,7 @@ npm run launch      # Executa o inicializador completo com abertura do navegador
 ## Roadmap
 
 - **Fase 1 (Concluída — MVP):** Perfis com WhatsApp e Admin, busca YouTube anônima, catálogo JSON no Git com detecção de versões repetidas, normalização LUFS, ajuste de tom, Sync, microfone notebook + smartphone WebRTC (estilo WhatsApp + Modo Canto), anti-microfonia, mixer automático, fila justa com reordenação Admin, alertas de vez, notas confiáveis, sugestões por histórico e mini campeonatos.
-- **Fase 2 (Melhorias pós-MVP):** Ajuste de andamento (Tempo), controle de voz guia, modo dueto (2+ microfones simultâneos), música ambiente entre apresentações e cache local offline persistente.
+- **Fase 2 (Concluída — Melhorias pós-MVP):** Ajuste de andamento (Tempo preservando tom), controle de voz guia (Mid/Side), modo dueto (2+ microfones com notas individuais e em dupla), música ambiente automática entre faixas e cache local (Modo Offline).
 - **Fase 3 (Melhorias futuras):** Remoção vocal por IA, efeitos no microfone (reverb/equalizador/compressor), modo tela dupla (TV + Painel do Anfitrião), pular introdução/final silencioso, reações ao vivo pelo celular, nota da plateia, feedback visual de afinação em tempo real, favoritos e tom salvo por perfil, roleta/modo desafio, gravação de performances, envio de prints/áudios via WhatsApp e medalhas/estatísticas.
 
 ---

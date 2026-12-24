@@ -19,9 +19,9 @@ import {
 } from 'lucide-react';
 import type {
   CatalogSong,
+  DuetScoreResult,
   QueueItem,
   RoomStateSnapshot,
-  ScoreBreakdown,
   ServerNetworkInfo,
   UserProfile,
 } from '../../../shared/types';
@@ -45,8 +45,10 @@ const EMPTY_METERS: LiveMeters = {
   mobileMicLevel: 0,
   autoDuckingActive: false,
   audioSuspended: false,
+  fillerMusicPlaying: false,
   isVoiced: false,
   liveScore: 0,
+  liveScore2: null,
   inTuneScore: 0,
 };
 
@@ -97,8 +99,9 @@ export function HostApp() {
 
   const [lastScoreModal, setLastScoreModal] = useState<{
     userName: string;
+    duetUserName?: string | null;
     songTitle: string;
-    score: ScoreBreakdown;
+    result: DuetScoreResult;
   } | null>(null);
 
   const [pendingChampionshipMatch, setPendingChampionshipMatch] = useState<{
@@ -292,7 +295,11 @@ export function HostApp() {
         });
         audioEngineRef.current?.setSongAnalysis(res.song?.analysis ?? null);
         setMixerSettings((prev) => {
-          const next = { ...prev, pitchSemitones: room.currentItem?.pitchSemitones ?? 0 };
+          const next = {
+            ...prev,
+            pitchSemitones: room.currentItem?.pitchSemitones ?? 0,
+            tempoRate: room.currentItem?.tempoRate ?? 1.0,
+          };
           audioEngineRef.current?.updateSettings(next);
           return next;
         });
@@ -311,6 +318,11 @@ export function HostApp() {
     };
   }, [currentItemId, currentVideoId]);
 
+  // Controla musica ambiente (Filler Music) automaticamente nos intervalos
+  useEffect(() => {
+    audioEngineRef.current?.setStagePlaying(isPlaying);
+  }, [isPlaying]);
+
   const handleMixerChange = (patch: Partial<MixerSettings>) => {
     setMixerSettings((prev) => {
       const next = { ...prev, ...patch };
@@ -319,6 +331,9 @@ export function HostApp() {
     });
     if (patch.pitchSemitones !== undefined && room.currentItem) {
       void api.updateQueuePitch(room.currentItem.id, patch.pitchSemitones).catch(() => {});
+    }
+    if (patch.tempoRate !== undefined && room.currentItem) {
+      void api.updateQueueTempo(room.currentItem.id, patch.tempoRate).catch(() => {});
     }
   };
 
@@ -358,8 +373,13 @@ export function HostApp() {
 
     if (video.paused) {
       if (video.currentTime < 1) {
-        engine.startScoring(preparedSong.song?.analysis ?? null, mixerSettings.pitchSemitones);
+        engine.startScoring(
+          preparedSong.song?.analysis ?? null,
+          mixerSettings.pitchSemitones,
+          Boolean(room.currentItem.duetUserId),
+        );
       }
+      engine.setStagePlaying(true);
       await video.play();
       setIsPlaying(true);
       syncPlaybackToServer(true);
@@ -371,6 +391,7 @@ export function HostApp() {
     if (!video || video.paused) return;
     video.pause();
     setIsPlaying(false);
+    audioEngineRef.current?.setStagePlaying(false);
     syncPlaybackToServer(false);
   };
 
@@ -391,7 +412,12 @@ export function HostApp() {
     await engine.init(video);
     await engine.resume();
     video.currentTime = 0;
-    engine.startScoring(preparedSong.song?.analysis ?? null, mixerSettings.pitchSemitones);
+    engine.startScoring(
+      preparedSong.song?.analysis ?? null,
+      mixerSettings.pitchSemitones,
+      Boolean(room.currentItem.duetUserId),
+    );
+    engine.setStagePlaying(true);
     await video.play();
     setIsPlaying(true);
     syncPlaybackToServer(true);
@@ -405,10 +431,12 @@ export function HostApp() {
 
     video?.pause();
     setIsPlaying(false);
+    engine.setStagePlaying(false);
 
-    const score = engine.finishScoring();
-    if (score) {
+    const duetResult = engine.finishDuetScoring();
+    if (duetResult) {
       try {
+        // Registra a nota do cantor principal
         await api.recordPerformance({
           userId: targetItem.userId,
           videoId: targetItem.videoId,
@@ -416,14 +444,31 @@ export function HostApp() {
           songArtist: targetItem.artist,
           pitchSemitones: mixerSettings.pitchSemitones,
           micSource: engine.getActiveMicSource(),
-          score,
+          score: duetResult.isDuet ? duetResult.singer1 : duetResult.combined,
           championshipId: targetItem.championshipId ?? null,
           championshipMatchId: targetItem.championshipMatchId ?? null,
         });
+
+        // Se for Dueto, registra tambem a nota do segundo cantor no ranking
+        if (duetResult.isDuet && targetItem.duetUserId && duetResult.singer2) {
+          await api.recordPerformance({
+            userId: targetItem.duetUserId,
+            videoId: targetItem.videoId,
+            songTitle: targetItem.title,
+            songArtist: targetItem.artist,
+            pitchSemitones: mixerSettings.pitchSemitones,
+            micSource: engine.getActiveMicSource(),
+            score: duetResult.singer2,
+            championshipId: targetItem.championshipId ?? null,
+            championshipMatchId: targetItem.championshipMatchId ?? null,
+          });
+        }
+
         setLastScoreModal({
           userName: targetItem.userName,
+          duetUserName: targetItem.duetUserName ?? null,
           songTitle: targetItem.title,
-          score,
+          result: duetResult,
         });
       } catch (err) {
         showToast(`Erro ao salvar nota: ${(err as Error).message}`);
@@ -462,18 +507,28 @@ export function HostApp() {
   const handleAssignSinger = async (
     itemId: string,
     userId: string,
-    championship?: { championshipId?: string | null; championshipMatchId?: string | null },
+    options?: {
+      duetUserId?: string | null;
+      championshipId?: string | null;
+      championshipMatchId?: string | null;
+    },
   ) => {
     try {
       await api.assignQueueSinger(itemId, {
         userId,
-        championshipId: championship?.championshipId,
-        championshipMatchId: championship?.championshipMatchId,
+        duetUserId: options?.duetUserId,
+        championshipId: options?.championshipId,
+        championshipMatchId: options?.championshipMatchId,
       });
       await refreshData();
       const singer = users.find((u) => u.id === userId);
+      const partner = options?.duetUserId ? users.find((u) => u.id === options.duetUserId) : null;
       if (singer) {
-        showToast(`🎤 Cantor atualizado para ${singer.name}.`);
+        showToast(
+          partner
+            ? `🎤 Dueto definido: ${singer.name} + ${partner.name}.`
+            : `🎤 Cantor atualizado para ${singer.name}.`,
+        );
       }
     } catch (err) {
       showToast((err as Error).message);
@@ -622,7 +677,10 @@ export function HostApp() {
                       {room.currentItem.userAvatarEmoji}
                     </span>
                     <div>
-                      <span className="font-semibold text-white">{room.currentItem.userName}</span>
+                      <span className="font-semibold text-white">
+                        {room.currentItem.userName}
+                        {room.currentItem.duetUserName ? ` + ${room.currentItem.duetUserName}` : ''}
+                      </span>
                       <span className="mx-1.5 text-slate-500">•</span>
                       <span className="text-slate-300">{room.currentItem.title}</span>
                     </div>
@@ -633,10 +691,19 @@ export function HostApp() {
                       <Mic
                         className={`h-3.5 w-3.5 ${meters.isVoiced ? 'text-emerald-400' : 'text-slate-500'}`}
                       />
-                      <span className="text-slate-400">Nota parcial:</span>
-                      <span className="font-mono text-sm font-bold text-cyan-300">
-                        {meters.liveScore.toFixed(1)}
-                      </span>
+                      {room.currentItem.duetUserName && meters.liveScore2 !== null ? (
+                        <span className="font-mono text-xs font-bold text-cyan-300">
+                          {room.currentItem.userName}: {meters.liveScore.toFixed(1)} |{' '}
+                          {room.currentItem.duetUserName}: {meters.liveScore2.toFixed(1)}
+                        </span>
+                      ) : (
+                        <>
+                          <span className="text-slate-400">Nota parcial:</span>
+                          <span className="font-mono text-sm font-bold text-cyan-300">
+                            {meters.liveScore.toFixed(1)}
+                          </span>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>
@@ -677,21 +744,50 @@ export function HostApp() {
                 </button>
 
                 {room.currentItem && users.length > 0 && (
-                  <label className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300">
-                    <span className="text-[11px] text-slate-400">Cantor:</span>
-                    <select
-                      aria-label="Selecionar quem está cantando no palco"
-                      value={room.currentItem.userId}
-                      onChange={(e) => void handleAssignSinger(room.currentItem!.id, e.target.value)}
-                      className="bg-transparent text-xs font-semibold text-white focus:outline-none"
-                    >
-                      {users.map((u) => (
-                        <option key={u.id} value={u.id} className="bg-slate-900 text-white">
-                          {u.avatarEmoji} {u.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                  <>
+                    <label className="inline-flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300">
+                      <span className="text-[11px] text-slate-400">Cantor:</span>
+                      <select
+                        aria-label="Selecionar quem está cantando no palco"
+                        value={room.currentItem.userId}
+                        onChange={(e) => void handleAssignSinger(room.currentItem!.id, e.target.value)}
+                        className="bg-transparent text-xs font-semibold text-white focus:outline-none"
+                      >
+                        {users.map((u) => (
+                          <option key={u.id} value={u.id} className="bg-slate-900 text-white">
+                            {u.avatarEmoji} {u.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+
+                    {users.length >= 2 && (
+                      <label className="inline-flex items-center gap-1.5 rounded-xl border border-fuchsia-500/30 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-300">
+                        <span className="text-[11px] text-fuchsia-300">Dueto:</span>
+                        <select
+                          aria-label="Selecionar segundo cantor para Modo Dueto"
+                          value={room.currentItem.duetUserId ?? ''}
+                          onChange={(e) =>
+                            void handleAssignSinger(room.currentItem!.id, room.currentItem!.userId, {
+                              duetUserId: e.target.value || null,
+                            })
+                          }
+                          className="bg-transparent text-xs font-semibold text-white focus:outline-none"
+                        >
+                          <option value="" className="bg-slate-900 text-slate-300">
+                            Solo
+                          </option>
+                          {users
+                            .filter((u) => u.id !== room.currentItem!.userId)
+                            .map((u) => (
+                              <option key={u.id} value={u.id} className="bg-slate-900 text-white">
+                                + {u.avatarEmoji} {u.name}
+                              </option>
+                            ))}
+                        </select>
+                      </label>
+                    )}
+                  </>
                 )}
 
                 {room.currentItem &&
@@ -740,6 +836,7 @@ export function HostApp() {
 
           {/* Pesquisa YouTube, Historico Git e Sugestoes */}
           <SongSearchPanel
+            users={users}
             selectedUser={selectedUser}
             activeChampionshipMatch={pendingChampionshipMatch}
             onClearChampionshipMatch={() => setPendingChampionshipMatch(null)}
@@ -797,6 +894,11 @@ export function HostApp() {
                               </option>
                             ))}
                           </select>
+                          {item.duetUserName && (
+                            <span className="rounded-full bg-fuchsia-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-fuchsia-200">
+                              + {item.duetUserAvatarEmoji} {item.duetUserName}
+                            </span>
+                          )}
                           {idx === 0 && (
                             <span className="text-[11px] font-semibold text-fuchsia-300">• Próxima</span>
                           )}
@@ -945,53 +1047,80 @@ export function HostApp() {
         )}
       </ModalDialog>
 
-      {/* Modal: Resultado da Pontuacao */}
+      {/* Modal: Resultado da Pontuacao (Solo ou Dueto) */}
       <ModalDialog
         open={Boolean(lastScoreModal)}
-        title="Resultado da Apresentação"
+        title={lastScoreModal?.result.isDuet ? 'Resultado do Dueto' : 'Resultado da Apresentação'}
         onClose={() => setLastScoreModal(null)}
       >
         {lastScoreModal && (
           <div className="space-y-4 text-center">
             <div>
               <p className="text-xs uppercase tracking-wider text-slate-400">{lastScoreModal.songTitle}</p>
-              <p className="text-lg font-bold text-white">{lastScoreModal.userName}</p>
+              <p className="text-lg font-bold text-white">
+                {lastScoreModal.userName}
+                {lastScoreModal.duetUserName ? ` + ${lastScoreModal.duetUserName}` : ''}
+              </p>
             </div>
 
             <div className="mx-auto flex h-28 w-28 flex-col items-center justify-center rounded-full border-4 border-fuchsia-500 bg-fuchsia-500/15 shadow-lg shadow-fuchsia-500/20">
               <span className="font-mono text-3xl font-extrabold text-white">
-                {lastScoreModal.score.total.toFixed(1)}
+                {lastScoreModal.result.combined.total.toFixed(1)}
               </span>
               <span className="text-xs font-bold text-fuchsia-300">
-                Conceito {lastScoreModal.score.grade}
+                Conceito {lastScoreModal.result.combined.grade}
               </span>
             </div>
 
-            <p className="text-sm text-slate-200">{lastScoreModal.score.feedback}</p>
+            <p className="text-sm text-slate-200">{lastScoreModal.result.combined.feedback}</p>
+
+            {/* Notas individuais quando em Modo Dueto */}
+            {lastScoreModal.result.isDuet && lastScoreModal.result.singer2 && (
+              <div className="grid grid-cols-2 gap-2 text-xs">
+                <div className="rounded-xl border border-cyan-500/40 bg-cyan-500/10 p-3">
+                  <p className="text-slate-300">{lastScoreModal.userName}</p>
+                  <p className="mt-1 font-mono text-xl font-extrabold text-cyan-300">
+                    {lastScoreModal.result.singer1.total.toFixed(1)}
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    Conceito {lastScoreModal.result.singer1.grade}
+                  </p>
+                </div>
+                <div className="rounded-xl border border-fuchsia-500/40 bg-fuchsia-500/10 p-3">
+                  <p className="text-slate-300">{lastScoreModal.duetUserName}</p>
+                  <p className="mt-1 font-mono text-xl font-extrabold text-fuchsia-300">
+                    {lastScoreModal.result.singer2.total.toFixed(1)}
+                  </p>
+                  <p className="text-[11px] text-slate-400">
+                    Conceito {lastScoreModal.result.singer2.grade}
+                  </p>
+                </div>
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-2 text-left text-xs">
               <div className="rounded-xl border border-slate-800 bg-slate-950 p-2.5">
                 <span className="text-slate-400">Afinação na Escala (40%)</span>
                 <p className="mt-0.5 font-mono text-base font-bold text-cyan-300">
-                  {lastScoreModal.score.pitchAccuracy}
+                  {lastScoreModal.result.combined.pitchAccuracy}
                 </p>
               </div>
               <div className="rounded-xl border border-slate-800 bg-slate-950 p-2.5">
                 <span className="text-slate-400">Estabilidade Vocal (25%)</span>
                 <p className="mt-0.5 font-mono text-base font-bold text-emerald-300">
-                  {lastScoreModal.score.pitchStability}
+                  {lastScoreModal.result.combined.pitchStability}
                 </p>
               </div>
               <div className="rounded-xl border border-slate-800 bg-slate-950 p-2.5">
                 <span className="text-slate-400">Sincronia & Presença (20%)</span>
                 <p className="mt-0.5 font-mono text-base font-bold text-fuchsia-300">
-                  {lastScoreModal.score.rhythmPresence}
+                  {lastScoreModal.result.combined.rhythmPresence}
                 </p>
               </div>
               <div className="rounded-xl border border-slate-800 bg-slate-950 p-2.5">
                 <span className="text-slate-400">Dinâmica & Controle (15%)</span>
                 <p className="mt-0.5 font-mono text-base font-bold text-amber-300">
-                  {lastScoreModal.score.dynamicsControl}
+                  {lastScoreModal.result.combined.dynamicsControl}
                 </p>
               </div>
             </div>

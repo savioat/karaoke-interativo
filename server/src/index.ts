@@ -40,6 +40,7 @@ const remoteControlSchema = z.object({
 
 const assignSingerSchema = z.object({
   userId: z.string().min(1),
+  duetUserId: z.string().nullable().optional(),
   requestedByUserId: z.string().optional(),
   championshipId: z.string().nullable().optional(),
   championshipMatchId: z.string().nullable().optional(),
@@ -62,7 +63,9 @@ const enqueueSchema = z.object({
   thumbnailUrl: z.string().optional(),
   durationSec: z.number().nonnegative().optional(),
   userId: z.string().min(1),
+  duetUserId: z.string().nullable().optional(),
   pitchSemitones: z.number().int().min(-6).max(6).optional(),
+  tempoRate: z.number().min(0.75).max(1.25).optional(),
   championshipId: z.string().nullable().optional(),
   championshipMatchId: z.string().nullable().optional(),
 });
@@ -229,24 +232,82 @@ export async function startKaraokeServer(options?: {
 
   // ==================== API: PESQUISA YOUTUBE & CATALOGO GIT ====================
 
+  const decorateCatalogSong = (song: ReturnType<CatalogStore['getByVideoId']>) => {
+    if (!song) return null;
+    const size = youtube.getCachedMediaSize(song.videoId);
+    return {
+      ...song,
+      offlineCached: size > 10_000,
+      offlineSizeBytes: size,
+    };
+  };
+
   app.get('/api/youtube/search', async (req, res) => {
     const q = String(req.query.q ?? '').trim();
     const karaokeMode = req.query.karaoke !== '0';
+    const offlineOnly = req.query.offline === '1';
+
     if (!q) {
-      res.json({ results: [], catalogMatches: catalog.listAll().slice(0, 12) });
+      res.json({
+        results: [],
+        catalogMatches: catalog
+          .listAll()
+          .slice(0, 12)
+          .map((s) => decorateCatalogSong(s)!),
+      });
+      return;
+    }
+
+    if (offlineOnly) {
+      const offlineMatches = catalog
+        .searchLocal(q)
+        .map((s) => decorateCatalogSong(s)!)
+        .filter((s) => s.offlineCached);
+      res.json({
+        results: offlineMatches.map((s) => ({
+          videoId: s.videoId,
+          url: s.url,
+          title: s.title,
+          artist: s.artist,
+          channel: s.channel,
+          durationSec: s.durationSec,
+          thumbnailUrl: s.thumbnailUrl,
+          isCataloged: true,
+          offlineCached: true,
+        })),
+        catalogMatches: offlineMatches,
+        offlineMode: true,
+      });
       return;
     }
 
     try {
       const results = await youtube.search(q, karaokeMode);
-      const catalogMatches = catalog.searchLocal(q).slice(0, 8);
+      const catalogMatches = catalog
+        .searchLocal(q)
+        .slice(0, 8)
+        .map((s) => decorateCatalogSong(s)!);
       res.json({ results, catalogMatches });
     } catch (err) {
-      // Fallback para o catalogo local se estiver sem internet ou yt-dlp falhar
-      const catalogMatches = catalog.searchLocal(q);
-      res.status(502).json({
-        error: (err as Error).message,
-        results: [],
+      // Fallback automatico para o cache/catalogo offline se estiver sem internet
+      const catalogMatches = catalog.searchLocal(q).map((s) => decorateCatalogSong(s)!);
+      const offlineResults = catalogMatches
+        .filter((s) => s.offlineCached)
+        .map((s) => ({
+          videoId: s.videoId,
+          url: s.url,
+          title: s.title,
+          artist: s.artist,
+          channel: s.channel,
+          durationSec: s.durationSec,
+          thumbnailUrl: s.thumbnailUrl,
+          isCataloged: true,
+          offlineCached: true,
+        }));
+      res.status(offlineResults.length > 0 ? 200 : 502).json({
+        error: offlineResults.length > 0 ? undefined : (err as Error).message,
+        offlineFallback: offlineResults.length > 0,
+        results: offlineResults,
         catalogMatches,
       });
     }
@@ -254,17 +315,61 @@ export async function startKaraokeServer(options?: {
 
   app.get('/api/catalog', (req, res) => {
     const q = String(req.query.q ?? '').trim();
-    const songs = q ? catalog.searchLocal(q) : catalog.listAll();
-    res.json(songs);
+    const offlineOnly = req.query.offline === '1';
+    const songs = (q ? catalog.searchLocal(q) : catalog.listAll()).map((s) => decorateCatalogSong(s)!);
+    res.json(offlineOnly ? songs.filter((s) => s.offlineCached) : songs);
   });
 
   app.get('/api/catalog/:videoId', (req, res) => {
-    const song = catalog.getByVideoId(req.params.videoId);
+    const song = decorateCatalogSong(catalog.getByVideoId(req.params.videoId));
     if (!song) {
       res.status(404).json({ error: 'Música não encontrada no catálogo.' });
       return;
     }
     res.json(song);
+  });
+
+  // ==================== API: CACHE LOCAL (MODO OFFLINE) ====================
+
+  app.get('/api/offline/status', (_req, res) => {
+    res.json(youtube.getOfflineCacheStatus());
+  });
+
+  app.post('/api/offline/cache/:videoId', async (req, res) => {
+    const { videoId } = req.params;
+    try {
+      if (!catalog.getByVideoId(videoId)) {
+        catalog.upsertSong({
+          videoId,
+          url: `https://www.youtube.com/watch?v=${videoId}`,
+          title: String(req.body?.title ?? videoId),
+          artist: String(req.body?.artist ?? 'Artista desconhecido'),
+          channel: String(req.body?.channel ?? ''),
+          durationSec: Number(req.body?.durationSec ?? 0),
+          thumbnailUrl: String(
+            req.body?.thumbnailUrl ?? `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+          ),
+        });
+      }
+      const { song } = await prepareSong(videoId);
+      res.json({
+        cached: true,
+        song: decorateCatalogSong(song),
+        status: youtube.getOfflineCacheStatus(),
+      });
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.delete('/api/offline/cache/:videoId', (req, res) => {
+    youtube.deleteCachedMedia(req.params.videoId);
+    res.json({ removed: true, status: youtube.getOfflineCacheStatus() });
+  });
+
+  app.delete('/api/offline/cache', (_req, res) => {
+    const removedCount = youtube.clearAllCachedMedia();
+    res.json({ removedCount, status: youtube.getOfflineCacheStatus() });
   });
 
   // Prepara download + analise DSP de um video e retorna dados prontos
@@ -373,6 +478,8 @@ export async function startKaraokeServer(options?: {
       incrementPlayCount: true,
     });
 
+    const duetUser = parsed.data.duetUserId ? db.getUserById(parsed.data.duetUserId) : null;
+
     const { item, startedImmediately } = queueManager.addToQueue({
       videoId: catalogSong.videoId,
       url: catalogSong.url,
@@ -381,7 +488,9 @@ export async function startKaraokeServer(options?: {
       thumbnailUrl: catalogSong.thumbnailUrl,
       durationSec: catalogSong.durationSec,
       user,
+      duetUser,
       pitchSemitones: parsed.data.pitchSemitones ?? 0,
+      tempoRate: parsed.data.tempoRate ?? 1.0,
       championshipId: parsed.data.championshipId ?? null,
       championshipMatchId: parsed.data.championshipMatchId ?? null,
     });
@@ -426,6 +535,21 @@ export async function startKaraokeServer(options?: {
     res.json(updated);
   });
 
+  app.patch('/api/queue/:id/tempo', (req, res) => {
+    const tempoRate = Number(req.body?.tempoRate);
+    if (!Number.isFinite(tempoRate)) {
+      res.status(400).json({ error: 'Andamento inválido.' });
+      return;
+    }
+    const updated = queueManager.updateTempo(req.params.id, tempoRate);
+    if (!updated) {
+      res.status(404).json({ error: 'Item não encontrado na fila.' });
+      return;
+    }
+    hub.broadcastRoomState();
+    res.json(updated);
+  });
+
   app.patch('/api/queue/:id/singer', (req, res) => {
     const parsed = assignSingerSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -447,7 +571,16 @@ export async function startKaraokeServer(options?: {
       return;
     }
 
+    const duetUser =
+      parsed.data.duetUserId === undefined
+        ? undefined
+        : parsed.data.duetUserId === null || parsed.data.duetUserId === ''
+          ? null
+          : db.getUserById(parsed.data.duetUserId);
+
     const updated = queueManager.assignSinger(req.params.id, singer, {
+      duetUser,
+      clearDuet: parsed.data.duetUserId === null || parsed.data.duetUserId === '',
       championshipId: parsed.data.championshipId,
       championshipMatchId: parsed.data.championshipMatchId,
     });

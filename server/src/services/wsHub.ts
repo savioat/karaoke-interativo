@@ -177,6 +177,18 @@ export class RealtimeHub {
           isNow: true,
         },
       });
+      if (current.duetUserId && current.duetUserName) {
+        this.broadcast({
+          type: 'turn:alert',
+          payload: {
+            userId: current.duetUserId,
+            userName: current.duetUserName,
+            songTitle: `${current.title} (Dueto com ${current.userName})`,
+            position: 0,
+            isNow: true,
+          },
+        });
+      }
     }
 
     const next = this.queueManager.getQueue()[0];
@@ -191,6 +203,18 @@ export class RealtimeHub {
           isNow: false,
         },
       });
+      if (next.duetUserId && next.duetUserName) {
+        this.broadcast({
+          type: 'turn:alert',
+          payload: {
+            userId: next.duetUserId,
+            userName: next.duetUserName,
+            songTitle: `${next.title} (Dueto com ${next.userName})`,
+            position: 1,
+            isNow: false,
+          },
+        });
+      }
     }
   }
 

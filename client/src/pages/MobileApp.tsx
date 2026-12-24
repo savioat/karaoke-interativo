@@ -101,8 +101,9 @@ export function MobileApp() {
   const [rtcStatus, setRtcStatus] = useState<string>('Desconectado');
   const [adminFeedback, setAdminFeedback] = useState<string | null>(null);
 
-  // Busca de musicas no celular
+  // Busca de musicas no celular + parceiro de Dueto opcional
   const [query, setQuery] = useState('');
+  const [duetUserId, setDuetUserId] = useState('');
   const [searchResults, setSearchResults] = useState<YouTubeSearchResult[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchMessage, setSearchMessage] = useState<string | null>(null);
@@ -607,11 +608,16 @@ export function MobileApp() {
     }
   };
 
-  const handleAdminAssignSinger = async (itemId: string, singerUserId: string) => {
+  const handleAdminAssignSinger = async (
+    itemId: string,
+    singerUserId: string,
+    duetPartnerId?: string | null,
+  ) => {
     if (!selectedUser?.isAdmin) return;
     try {
       await api.assignQueueSinger(itemId, {
         userId: singerUserId,
+        duetUserId: duetPartnerId,
         requestedByUserId: selectedUser.id,
       });
       const target = users.find((u) => u.id === singerUserId);
@@ -674,6 +680,7 @@ export function MobileApp() {
       return;
     }
     try {
+      const validDuet = duetUserId && duetUserId !== selectedUser.id ? duetUserId : null;
       const resp = await api.addToQueue({
         videoId: song.videoId,
         url: song.url,
@@ -682,6 +689,7 @@ export function MobileApp() {
         thumbnailUrl: song.thumbnailUrl,
         durationSec: song.durationSec,
         userId: selectedUser.id,
+        duetUserId: validDuet,
       });
       setSearchMessage(
         resp.startedImmediately
@@ -694,9 +702,9 @@ export function MobileApp() {
   };
 
   const myQueuePosition = selectedUser
-    ? room.currentItem?.userId === selectedUser.id
+    ? room.currentItem?.userId === selectedUser.id || room.currentItem?.duetUserId === selectedUser.id
       ? 0
-      : room.queue.findIndex((i) => i.userId === selectedUser.id) + 1
+      : room.queue.findIndex((i) => i.userId === selectedUser.id || i.duetUserId === selectedUser.id) + 1
     : -1;
 
   const estimatedTotalLagMs = rttMs + 28;
@@ -820,20 +828,50 @@ export function MobileApp() {
             </button>
           </div>
           {room.currentItem && users.length > 0 && (
-            <div className="mt-2 flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-slate-950/70 px-2.5 py-1.5 text-[11px]">
-              <span className="shrink-0 text-amber-200">Cantor no palco:</span>
-              <select
-                aria-label="Atribuir quem está cantando no palco"
-                value={room.currentItem.userId}
-                onChange={(e) => void handleAdminAssignSinger(room.currentItem!.id, e.target.value)}
-                className="min-w-0 flex-1 bg-transparent text-right font-semibold text-white focus:outline-none"
-              >
-                {users.map((u) => (
-                  <option key={u.id} value={u.id} className="bg-slate-900 text-white">
-                    {u.avatarEmoji} {u.name}
-                  </option>
-                ))}
-              </select>
+            <div className="mt-2 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-slate-950/70 px-2.5 py-1.5 text-[11px]">
+                <span className="shrink-0 text-amber-200">Cantor no palco:</span>
+                <select
+                  aria-label="Atribuir quem está cantando no palco"
+                  value={room.currentItem.userId}
+                  onChange={(e) => void handleAdminAssignSinger(room.currentItem!.id, e.target.value)}
+                  className="min-w-0 flex-1 bg-transparent text-right font-semibold text-white focus:outline-none"
+                >
+                  {users.map((u) => (
+                    <option key={u.id} value={u.id} className="bg-slate-900 text-white">
+                      {u.avatarEmoji} {u.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {users.length >= 2 && (
+                <div className="flex items-center justify-between gap-2 rounded-xl border border-fuchsia-500/30 bg-slate-950/70 px-2.5 py-1.5 text-[11px]">
+                  <span className="shrink-0 text-fuchsia-200">Dueto (2º cantor):</span>
+                  <select
+                    aria-label="Selecionar segundo cantor para dueto"
+                    value={room.currentItem.duetUserId ?? ''}
+                    onChange={(e) =>
+                      void handleAdminAssignSinger(
+                        room.currentItem!.id,
+                        room.currentItem!.userId,
+                        e.target.value || null,
+                      )
+                    }
+                    className="min-w-0 flex-1 bg-transparent text-right font-semibold text-white focus:outline-none"
+                  >
+                    <option value="" className="bg-slate-900 text-slate-300">
+                      Solo
+                    </option>
+                    {users
+                      .filter((u) => u.id !== room.currentItem!.userId)
+                      .map((u) => (
+                        <option key={u.id} value={u.id} className="bg-slate-900 text-white">
+                          + {u.avatarEmoji} {u.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              )}
             </div>
           )}
         </section>
@@ -943,8 +981,12 @@ export function MobileApp() {
             <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-3.5 text-xs">
               {room.currentItem ? (
                 <p className="text-slate-300">
-                  No palco agora: <strong className="text-white">{room.currentItem.userName}</strong> —{' '}
-                  {room.currentItem.title}
+                  No palco agora:{' '}
+                  <strong className="text-white">
+                    {room.currentItem.userName}
+                    {room.currentItem.duetUserName ? ` + ${room.currentItem.duetUserName}` : ''}
+                  </strong>{' '}
+                  — {room.currentItem.title}
                 </p>
               ) : (
                 <p className="text-slate-400">Palco livre. Adicione uma música na aba Fila.</p>
@@ -1157,6 +1199,27 @@ export function MobileApp() {
               </button>
             </form>
 
+            {users.length >= 2 && selectedUser && (
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/70 px-3 py-2 text-xs">
+                <span className="text-slate-300">Modo de canto:</span>
+                <select
+                  aria-label="Selecionar parceiro de dueto"
+                  value={duetUserId}
+                  onChange={(e) => setDuetUserId(e.target.value)}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
+                >
+                  <option value="">Solo</option>
+                  {users
+                    .filter((u) => u.id !== selectedUser.id)
+                    .map((u) => (
+                      <option key={u.id} value={u.id}>
+                        Dueto com {u.avatarEmoji} {u.name}
+                      </option>
+                    ))}
+                </select>
+              </div>
+            )}
+
             {searchMessage && (
               <div
                 aria-live="polite"
@@ -1252,6 +1315,7 @@ export function MobileApp() {
                           ) : (
                             <p className="truncate text-[11px] text-slate-400">
                               {item.userAvatarEmoji} {item.userName}
+                              {item.duetUserName ? ` + ${item.duetUserAvatarEmoji ?? '🎤'} ${item.duetUserName}` : ''}
                             </p>
                           )}
                         </div>

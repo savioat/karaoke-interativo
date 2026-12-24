@@ -1,5 +1,6 @@
-import type { ScoreBreakdown, SongAnalysis } from '../../../shared/types';
+import type { DuetScoreResult, ScoreBreakdown, SongAnalysis } from '../../../shared/types';
 import { VocalScoringSession } from './scoringEngine';
+import { FillerMusicPlayer } from './fillerMusic';
 
 export interface MixerSettings {
   musicVolume: number; // 0..1.5
@@ -11,8 +12,12 @@ export interface MixerSettings {
   autoMix: boolean;
   autoNormalize: boolean;
   pitchSemitones: number; // -6..+6
-  audioDelayMs: number; // 0..500 (atraso da musica em relacao ao video)
-  micLatencyMs: number; // 0..500 (compensacao do microfone na pontuacao)
+  tempoRate: number; // 0.75..1.25 (Fase 2: andamento sem mudar o tom)
+  guideVocalLevel: number; // 0..100 (50 = neutro, <50 atenua voz central, >50 reforca voz guia)
+  fillerMusicEnabled: boolean; // Fase 2: musica ambiente nos intervalos
+  fillerMusicVolume: number; // 0..1
+  audioDelayMs: number; // 0..500
+  micLatencyMs: number; // 0..500
 }
 
 export interface LiveMeters {
@@ -21,8 +26,10 @@ export interface LiveMeters {
   mobileMicLevel: number; // 0..1
   autoDuckingActive: boolean;
   audioSuspended: boolean;
+  fillerMusicPlaying: boolean;
   isVoiced: boolean;
   liveScore: number;
+  liveScore2: number | null;
   inTuneScore: number;
 }
 
@@ -36,23 +43,35 @@ export const DEFAULT_MIXER_SETTINGS: MixerSettings = {
   autoMix: true,
   autoNormalize: true,
   pitchSemitones: 0,
+  tempoRate: 1.0,
+  guideVocalLevel: 50,
+  fillerMusicEnabled: true,
+  fillerMusicVolume: 0.35,
   audioDelayMs: 0,
   micLatencyMs: 70,
 };
 
+interface MobilePeerAudio {
+  stream: MediaStream;
+  source: MediaStreamAudioSourceNode;
+  analyser: AnalyserNode;
+  sinkEl: HTMLAudioElement;
+}
+
 /**
  * Motor central de audio no computador (Web Audio API):
- * - Usa latencyHint 'playback' para evitar underruns/quedas de audio em Linux/Windows
- * - Reproduz streams WebRTC de smartphones via <audio> anexado ao DOM (evita bug de silencio/stutter do Chrome)
- *   enquanto analisa em paralelo para medidores, auto-ducking e pontuacao vocal
- * - Aplica cadeia anti-microfonia (HPF + Notch 3.1kHz + LPF + Limiter + Noise Gate) no microfone do notebook
+ * - Mixa video + microfone notebook + 2+ smartphones WebRTC (Modo Dueto)
+ * - Ajuste de Tom (Pitch Shift) e Andamento (Tempo preservando tom) independentes
+ * - Controle de Voz Guia (Mid/Side Center Vocal Control) em tempo real
+ * - Musica ambiente (Filler Music) automatica entre faixas
+ * - Cadeia anti-microfonia no retorno do notebook
  */
 export class KaraokeAudioEngine {
   private ctx: AudioContext | null = null;
   private workletReady = false;
   private initPromise: Promise<void> | null = null;
 
-  // Cadeia da musica
+  // Cadeia da musica (inclui processador Mid/Side para Voz Guia)
   private videoElement: HTMLVideoElement | null = null;
   private mediaSource: MediaElementAudioSourceNode | null = null;
   private musicUserGain: GainNode | null = null;
@@ -60,7 +79,12 @@ export class KaraokeAudioEngine {
   private musicDuckGain: GainNode | null = null;
   private musicDelayNode: DelayNode | null = null;
   private pitchNode: AudioWorkletNode | null = null;
+  private guideVocalFilter: BiquadFilterNode | null = null;
   private musicAnalyser: AnalyserNode | null = null;
+
+  // Musica ambiente entre faixas
+  private fillerPlayer: FillerMusicPlayer | null = null;
+  private fillerMusicPlaying = false;
 
   // Cadeia do microfone local (notebook) + protecao anti-microfonia
   private notebookStream: MediaStream | null = null;
@@ -74,28 +98,29 @@ export class KaraokeAudioEngine {
   private notebookLimiter: DynamicsCompressorNode | null = null;
   private notebookAnalyser: AnalyserNode | null = null;
 
-  // Cadeia do microfone remoto (smartphone WebRTC)
+  // Cadeia de microfones remotos (smartphones WebRTC — suporta 2+ para Modo Dueto)
   private mobileContainerEl: HTMLDivElement | null = null;
-  private mobileSources = new Map<
-    string,
-    { stream: MediaStream; source: MediaStreamAudioSourceNode; sinkEl: HTMLAudioElement }
-  >();
+  private mobileSources = new Map<string, MobilePeerAudio>();
   private mobileBusGain: GainNode | null = null;
   private mobileAnalyser: AnalyserNode | null = null;
 
-  // Barramento de pontuacao (mistura notebook + smartphone) e Master
+  // Barramento de pontuacao (Solo ou Dueto em 2 canais independentes) e Master
   private scoringMixBus: GainNode | null = null;
   private scoringAnalyser: AnalyserNode | null = null;
   private masterCompressor: DynamicsCompressorNode | null = null;
 
   private settings: MixerSettings = { ...DEFAULT_MIXER_SETTINGS };
   private currentAnalysis: SongAnalysis | null = null;
-  private scoringSession: VocalScoringSession | null = null;
+  private scoringSession1: VocalScoringSession | null = null;
+  private scoringSession2: VocalScoringSession | null = null;
+  private scoringIsDuet = false;
+
   private meterTimer: number | null = null;
   private onMeters?: (meters: LiveMeters) => void;
   private autoDuckingActive = false;
 
-  private readonly fftBuf = new Float32Array(2048);
+  private readonly fftBuf1 = new Float32Array(2048);
+  private readonly fftBuf2 = new Float32Array(2048);
   private readonly meterBuf = new Float32Array(512);
 
   public setMetersCallback(cb: (meters: LiveMeters) => void): void {
@@ -126,7 +151,6 @@ export class KaraokeAudioEngine {
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
 
-    // latencyHint 'playback' da folga ao buffer de audio no Linux/Windows, evitando falhas e silenciamento
     this.ctx = new AudioCtx({ latencyHint: 'playback' });
     this.videoElement = videoElement;
 
@@ -138,7 +162,6 @@ export class KaraokeAudioEngine {
       this.workletReady = false;
     }
 
-    // Container oculto anexado ao DOM para manter os elementos <audio> WebRTC ativos (previne GC e stutter)
     if (!this.mobileContainerEl) {
       const container = document.createElement('div');
       container.setAttribute('data-karaoke-webrtc-sinks', 'true');
@@ -147,7 +170,6 @@ export class KaraokeAudioEngine {
       this.mobileContainerEl = container;
     }
 
-    // Master limiter/compressor evita clipping quando musica + vozes somam
     this.masterCompressor = this.ctx.createDynamicsCompressor();
     this.masterCompressor.threshold.value = -8;
     this.masterCompressor.knee.value = 12;
@@ -156,7 +178,10 @@ export class KaraokeAudioEngine {
     this.masterCompressor.release.value = 0.16;
     this.masterCompressor.connect(this.ctx.destination);
 
-    // Barramento da musica
+    // Musica ambiente entre apresentacoes
+    this.fillerPlayer = new FillerMusicPlayer(this.ctx, this.masterCompressor);
+
+    // Barramento da musica com Mid/Side Center Vocal Control (Controle de Voz Guia)
     this.mediaSource = this.ctx.createMediaElementSource(videoElement);
     this.musicUserGain = this.ctx.createGain();
     this.musicNormalizeGain = this.ctx.createGain();
@@ -165,25 +190,70 @@ export class KaraokeAudioEngine {
     this.musicAnalyser = this.ctx.createAnalyser();
     this.musicAnalyser.fftSize = 1024;
 
-    if (this.workletReady) {
-      this.pitchNode = new AudioWorkletNode(this.ctx, 'pitch-shifter-processor');
+    // Mid/Side processor para controlar voz central (Voz Guia)
+    const splitter = this.ctx.createChannelSplitter(2);
+    const merger = this.ctx.createChannelMerger(2);
+
+    const midL = this.ctx.createGain();
+    const midR = this.ctx.createGain();
+    midL.gain.value = 0.5;
+    midR.gain.value = 0.5;
+
+    const sideL = this.ctx.createGain();
+    const sideR = this.ctx.createGain();
+    sideL.gain.value = 0.5;
+    sideR.gain.value = -0.5;
+
+    const midBus = this.ctx.createGain();
+    const sideBus = this.ctx.createGain();
+    const sideInv = this.ctx.createGain();
+    sideInv.gain.value = -1;
+
+    this.guideVocalFilter = this.ctx.createBiquadFilter();
+    this.guideVocalFilter.type = 'peaking';
+    this.guideVocalFilter.frequency.value = 1150;
+    this.guideVocalFilter.Q.value = 0.65;
+    this.guideVocalFilter.gain.value = 0;
+
+    splitter.connect(midL, 0);
+    splitter.connect(midR, 1);
+    midL.connect(midBus);
+    midR.connect(midBus);
+    midBus.connect(this.guideVocalFilter);
+
+    splitter.connect(sideL, 0);
+    splitter.connect(sideR, 1);
+    sideL.connect(sideBus);
+    sideR.connect(sideBus);
+    sideBus.connect(sideInv);
+
+    // Recombinacao L = Mid + Side, R = Mid - Side
+    this.guideVocalFilter.connect(merger, 0, 0);
+    sideBus.connect(merger, 0, 0);
+    this.guideVocalFilter.connect(merger, 0, 1);
+    sideInv.connect(merger, 0, 1);
+
+    const preOutputNode = this.workletReady
+      ? (this.pitchNode = new AudioWorkletNode(this.ctx, 'pitch-shifter-processor'))
+      : this.musicDelayNode;
+
+    if (this.pitchNode) {
       this.mediaSource
         .connect(this.musicNormalizeGain)
         .connect(this.musicUserGain)
         .connect(this.musicDuckGain)
         .connect(this.musicDelayNode)
-        .connect(this.pitchNode)
-        .connect(this.musicAnalyser)
-        .connect(this.masterCompressor);
+        .connect(this.pitchNode);
     } else {
       this.mediaSource
         .connect(this.musicNormalizeGain)
         .connect(this.musicUserGain)
         .connect(this.musicDuckGain)
-        .connect(this.musicDelayNode)
-        .connect(this.musicAnalyser)
-        .connect(this.masterCompressor);
+        .connect(this.musicDelayNode);
     }
+
+    preOutputNode.connect(splitter);
+    merger.connect(this.musicAnalyser).connect(this.masterCompressor);
 
     // Barramento de pontuacao vocal
     this.scoringMixBus = this.ctx.createGain();
@@ -191,12 +261,10 @@ export class KaraokeAudioEngine {
     this.scoringAnalyser.fftSize = 2048;
     this.scoringMixBus.connect(this.scoringAnalyser);
 
-    // Barramento de analise do microfone remoto (smartphone)
-    // A reproducao ao vivo sai pelo elemento <audio> nativo (jitter buffer proprio do WebRTC, sem stutter/silencio)
+    // Barramento de analise dos microfones remotos (smartphones)
     this.mobileBusGain = this.ctx.createGain();
     this.mobileAnalyser = this.ctx.createAnalyser();
     this.mobileAnalyser.fftSize = 1024;
-
     this.mobileBusGain.connect(this.mobileAnalyser);
     this.mobileBusGain.connect(this.scoringMixBus);
 
@@ -208,7 +276,6 @@ export class KaraokeAudioEngine {
     if (this.ctx && this.ctx.state === 'suspended') {
       await this.ctx.resume().catch(() => {});
     }
-    // Garante que todos os elementos <audio> WebRTC estejam tocando apos gesto do usuario
     for (const entry of this.mobileSources.values()) {
       entry.sinkEl.play().catch(() => {});
     }
@@ -228,6 +295,21 @@ export class KaraokeAudioEngine {
     this.applyNormalization();
   }
 
+  /**
+   * Controla a musica ambiente entre faixas (fade-in quando parado, fade-out ao tocar).
+   */
+  public setStagePlaying(stageIsPlaying: boolean): void {
+    if (!this.fillerPlayer) return;
+    if (!stageIsPlaying && this.settings.fillerMusicEnabled) {
+      this.fillerPlayer.setVolume(this.settings.fillerMusicVolume);
+      this.fillerPlayer.start();
+      this.fillerMusicPlaying = true;
+    } else {
+      this.fillerPlayer.stop();
+      this.fillerMusicPlaying = false;
+    }
+  }
+
   private applyNormalization(): void {
     if (!this.ctx || !this.musicNormalizeGain) return;
     const gainDb =
@@ -238,7 +320,25 @@ export class KaraokeAudioEngine {
     this.musicNormalizeGain.gain.setTargetAtTime(linear, this.ctx.currentTime, 0.06);
   }
 
+  private applyTempoToVideo(): void {
+    const v = this.videoElement as
+      | (HTMLVideoElement & {
+          preservesPitch?: boolean;
+          mozPreservesPitch?: boolean;
+          webkitPreservesPitch?: boolean;
+        })
+      | null;
+    if (!v) return;
+    const rate = Math.max(0.75, Math.min(1.25, this.settings.tempoRate));
+    if ('preservesPitch' in v) v.preservesPitch = true;
+    if ('mozPreservesPitch' in v) v.mozPreservesPitch = true;
+    if ('webkitPreservesPitch' in v) v.webkitPreservesPitch = true;
+    v.playbackRate = rate;
+  }
+
   private applySettings(): void {
+    this.applyTempoToVideo();
+
     if (this.ctx) {
       const now = this.ctx.currentTime;
 
@@ -254,9 +354,15 @@ export class KaraokeAudioEngine {
         param?.setTargetAtTime(this.settings.pitchSemitones, now, 0.04);
       }
 
+      // Controle de Voz Guia (Mid/Side): 50 = 0dB, 0 = -18dB (corta voz central), 100 = +8dB (reforca voz guia)
+      if (this.guideVocalFilter) {
+        const level = Math.max(0, Math.min(100, this.settings.guideVocalLevel));
+        const gainDb = level < 50 ? ((level - 50) / 50) * 18 : ((level - 50) / 50) * 8;
+        this.guideVocalFilter.gain.setTargetAtTime(gainDb, now, 0.05);
+      }
+
       this.notebookGain?.gain.setTargetAtTime(this.settings.notebookMicVolume, now, 0.04);
 
-      // Com protecao anti-microfonia ativa, limita o ganho de retorno do notebook para evitar feedback
       const safeNotebookMonitorGain = this.settings.notebookMonitorEnabled
         ? this.settings.antiFeedback
           ? 0.42
@@ -264,7 +370,6 @@ export class KaraokeAudioEngine {
         : 0;
       this.notebookMonitorGain?.gain.setTargetAtTime(safeNotebookMonitorGain, now, 0.03);
 
-      // Ajusta filtros anti-microfonia conforme toggle
       if (this.notebookHighPass) {
         this.notebookHighPass.frequency.setTargetAtTime(
           this.settings.antiFeedback ? 140 : 40,
@@ -284,10 +389,22 @@ export class KaraokeAudioEngine {
       }
 
       this.mobileBusGain?.gain.setTargetAtTime(this.settings.mobileMicVolume, now, 0.04);
+
+      if (this.fillerPlayer) {
+        this.fillerPlayer.setVolume(this.settings.fillerMusicVolume);
+        const videoPlaying = Boolean(this.videoElement && !this.videoElement.paused && !this.videoElement.ended);
+        if (!this.settings.fillerMusicEnabled) {
+          this.fillerPlayer.stop();
+          this.fillerMusicPlaying = false;
+        } else if (!videoPlaying) {
+          this.fillerPlayer.start();
+          this.fillerMusicPlaying = true;
+        }
+      }
+
       this.applyNormalization();
     }
 
-    // Atualiza saida nativa de todos os smartphones WebRTC conectados
     const sinkVol = Math.max(0, Math.min(1, this.settings.mobileMicVolume));
     for (const entry of this.mobileSources.values()) {
       entry.sinkEl.muted = !this.settings.mobileMonitorEnabled;
@@ -311,7 +428,6 @@ export class KaraokeAudioEngine {
     }
     await this.resume();
 
-    // autoGainControl: false evita o navegador subir o ganho no silencio e disparar microfonia!
     this.notebookStream = await navigator.mediaDevices.getUserMedia({
       audio: {
         echoCancellation: true,
@@ -324,9 +440,8 @@ export class KaraokeAudioEngine {
     this.notebookSource = this.ctx.createMediaStreamSource(this.notebookStream);
     this.notebookGain = this.ctx.createGain();
     this.notebookAnalyser = this.ctx.createAnalyser();
-    this.notebookAnalyser.fftSize = 1024;
+    this.notebookAnalyser.fftSize = 2048;
 
-    // Cadeia anti-microfonia exclusiva para o caminho de retorno nas caixas
     this.notebookHighPass = this.ctx.createBiquadFilter();
     this.notebookHighPass.type = 'highpass';
     this.notebookHighPass.frequency.value = 140;
@@ -353,12 +468,10 @@ export class KaraokeAudioEngine {
 
     this.notebookMonitorGain = this.ctx.createGain();
 
-    // Caminho 1 (limpo, sem perda de ganho): analisador + pontuacao vocal
     this.notebookSource.connect(this.notebookGain);
     this.notebookGain.connect(this.notebookAnalyser);
     this.notebookGain.connect(this.scoringMixBus);
 
-    // Caminho 2 (protegido contra microfonia): retorno opcional nas caixas
     this.notebookGain
       .connect(this.notebookHighPass)
       .connect(this.notebookNotch)
@@ -376,7 +489,6 @@ export class KaraokeAudioEngine {
     this.detachMobileStream(peerId);
     if (!this.ctx || !this.mobileBusGain) return;
 
-    // Reproducao direta pelo elemento <audio> anexado ao DOM: evita falhas e quedas do MediaStreamAudioSourceNode no Chrome
     const sinkEl = document.createElement('audio');
     sinkEl.srcObject = stream;
     sinkEl.autoplay = true;
@@ -390,14 +502,19 @@ export class KaraokeAudioEngine {
     sinkEl.play().catch(() => {});
 
     const source = this.ctx.createMediaStreamSource(stream);
+    const analyser = this.ctx.createAnalyser();
+    analyser.fftSize = 2048;
+
+    source.connect(analyser);
     source.connect(this.mobileBusGain);
-    this.mobileSources.set(peerId, { stream, source, sinkEl });
+    this.mobileSources.set(peerId, { stream, source, analyser, sinkEl });
   }
 
   public detachMobileStream(peerId: string): void {
     const existing = this.mobileSources.get(peerId);
     if (!existing) return;
     existing.source.disconnect();
+    existing.analyser.disconnect();
     existing.sinkEl.pause();
     existing.sinkEl.srcObject = null;
     existing.sinkEl.remove();
@@ -412,21 +529,36 @@ export class KaraokeAudioEngine {
     return 'notebook';
   }
 
-  public startScoring(analysis: SongAnalysis | null, pitchSemitones: number): void {
+  public startScoring(analysis: SongAnalysis | null, pitchSemitones: number, isDuet = false): void {
     this.setSongAnalysis(analysis);
-    this.scoringSession = new VocalScoringSession(analysis, pitchSemitones);
+    this.applyTempoToVideo();
+    this.scoringIsDuet = isDuet;
+    this.scoringSession1 = new VocalScoringSession(analysis, pitchSemitones);
+    this.scoringSession2 = isDuet ? new VocalScoringSession(analysis, pitchSemitones) : null;
+  }
+
+  public finishDuetScoring(): DuetScoreResult | null {
+    if (!this.scoringSession1) return null;
+    const singer1 = this.scoringSession1.finalize();
+    const singer2 = this.scoringIsDuet && this.scoringSession2 ? this.scoringSession2.finalize() : null;
+    const isDuet = Boolean(this.scoringIsDuet && singer2);
+
+    this.scoringSession1 = null;
+    this.scoringSession2 = null;
+    this.scoringIsDuet = false;
+
+    if (!isDuet || !singer2) {
+      return { isDuet: false, combined: singer1, singer1, singer2: null };
+    }
+
+    const combined = combineDuetScores(singer1, singer2);
+    return { isDuet: true, combined, singer1, singer2 };
   }
 
   public finishScoring(): ScoreBreakdown | null {
-    if (!this.scoringSession) return null;
-    const result = this.scoringSession.finalize();
-    this.scoringSession = null;
-    return result;
+    return this.finishDuetScoring()?.combined ?? null;
   }
 
-  /**
-   * Emite um pulso curto (880 Hz) para auxiliar calibracao manual/auditiva de atraso.
-   */
   public playSyncBeep(): void {
     if (!this.ctx || !this.masterCompressor) return;
     void this.resume();
@@ -439,6 +571,17 @@ export class KaraokeAudioEngine {
     osc.connect(env).connect(this.masterCompressor);
     osc.start();
     osc.stop(this.ctx.currentTime + 0.15);
+  }
+
+  private getDuetAnalysers(): [AnalyserNode | null, AnalyserNode | null] {
+    const mobileList = Array.from(this.mobileSources.values());
+    if (mobileList.length >= 2) {
+      return [mobileList[0].analyser, mobileList[1].analyser];
+    }
+    if (this.notebookAnalyser && mobileList.length === 1) {
+      return [this.notebookAnalyser, mobileList[0].analyser];
+    }
+    return [this.scoringAnalyser, this.scoringAnalyser];
   }
 
   private measureLevel(analyser: AnalyserNode | null): number {
@@ -454,7 +597,6 @@ export class KaraokeAudioEngine {
 
   private startMeterLoop(): void {
     if (this.meterTimer !== null) window.clearInterval(this.meterTimer);
-    // 100ms (10 Hz) reduz re-renders do React e evita audio buffer underruns
     this.meterTimer = window.setInterval(() => {
       if (!this.ctx) return;
 
@@ -464,7 +606,6 @@ export class KaraokeAudioEngine {
       const mobileMicLevel = this.measureLevel(this.mobileAnalyser);
       const maxMicLevel = Math.max(notebookMicLevel, mobileMicLevel);
 
-      // Noise Gate dinamico no retorno do microfone do notebook (corta realimentacao no silencio)
       if (this.notebookMonitorGate) {
         if (!this.settings.antiFeedback) {
           this.notebookMonitorGate.gain.setTargetAtTime(1.0, this.ctx.currentTime, 0.02);
@@ -475,7 +616,6 @@ export class KaraokeAudioEngine {
         }
       }
 
-      // Modo Automatico do Mixer: aplica auto-ducking suave quando ha voz ativa
       if (this.musicDuckGain) {
         if (this.settings.autoMix && maxMicLevel > 0.11) {
           this.autoDuckingActive = true;
@@ -488,25 +628,52 @@ export class KaraokeAudioEngine {
 
       let isVoiced = false;
       let liveScore = 0;
+      let liveScore2: number | null = null;
       let inTuneScore = 0;
 
       if (
-        this.scoringSession &&
-        this.scoringAnalyser &&
+        this.scoringSession1 &&
         this.videoElement &&
         !this.videoElement.paused &&
         !this.videoElement.ended
       ) {
-        this.scoringAnalyser.getFloatTimeDomainData(this.fftBuf);
-        const frame = this.scoringSession.ingestFrame(
-          this.fftBuf,
-          this.ctx.sampleRate,
-          this.videoElement.currentTime,
-          this.settings.micLatencyMs,
-        );
-        isVoiced = frame.isVoiced;
-        liveScore = frame.liveScore;
-        inTuneScore = frame.inTuneScore;
+        if (this.scoringIsDuet && this.scoringSession2) {
+          const [a1, a2] = this.getDuetAnalysers();
+          if (a1) {
+            a1.getFloatTimeDomainData(this.fftBuf1);
+            const f1 = this.scoringSession1.ingestFrame(
+              this.fftBuf1,
+              this.ctx.sampleRate,
+              this.videoElement.currentTime,
+              this.settings.micLatencyMs,
+            );
+            isVoiced = f1.isVoiced;
+            liveScore = f1.liveScore;
+            inTuneScore = f1.inTuneScore;
+          }
+          if (a2) {
+            a2.getFloatTimeDomainData(this.fftBuf2);
+            const f2 = this.scoringSession2.ingestFrame(
+              this.fftBuf2,
+              this.ctx.sampleRate,
+              this.videoElement.currentTime,
+              this.settings.micLatencyMs,
+            );
+            isVoiced = isVoiced || f2.isVoiced;
+            liveScore2 = f2.liveScore;
+          }
+        } else if (this.scoringAnalyser) {
+          this.scoringAnalyser.getFloatTimeDomainData(this.fftBuf1);
+          const frame = this.scoringSession1.ingestFrame(
+            this.fftBuf1,
+            this.ctx.sampleRate,
+            this.videoElement.currentTime,
+            this.settings.micLatencyMs,
+          );
+          isVoiced = frame.isVoiced;
+          liveScore = frame.liveScore;
+          inTuneScore = frame.inTuneScore;
+        }
       }
 
       this.onMeters?.({
@@ -515,8 +682,10 @@ export class KaraokeAudioEngine {
         mobileMicLevel,
         autoDuckingActive: this.autoDuckingActive,
         audioSuspended,
+        fillerMusicPlaying: this.fillerMusicPlaying,
         isVoiced,
         liveScore,
+        liveScore2,
         inTuneScore,
       });
     }, 100);
@@ -527,6 +696,7 @@ export class KaraokeAudioEngine {
       window.clearInterval(this.meterTimer);
       this.meterTimer = null;
     }
+    this.fillerPlayer?.dispose();
     this.notebookStream?.getTracks().forEach((t) => t.stop());
     for (const peerId of Array.from(this.mobileSources.keys())) {
       this.detachMobileStream(peerId);
@@ -536,4 +706,27 @@ export class KaraokeAudioEngine {
     void this.ctx?.close();
     this.ctx = null;
   }
+}
+
+export function combineDuetScores(s1: ScoreBreakdown, s2: ScoreBreakdown): ScoreBreakdown {
+  const avg = (a: number, b: number) => Math.round(((a + b) / 2) * 10) / 10;
+  const harmonyBonus = s1.total >= 60 && s2.total >= 60 ? Math.min(3, Math.max(0, 3 - Math.abs(s1.total - s2.total) * 0.1)) : 0;
+  const total = Math.round(Math.min(100, (s1.total + s2.total) / 2 + harmonyBonus) * 10) / 10;
+  const grade: ScoreBreakdown['grade'] =
+    total >= 90 ? 'S' : total >= 80 ? 'A' : total >= 68 ? 'B' : total >= 52 ? 'C' : 'D';
+
+  return {
+    total,
+    pitchAccuracy: avg(s1.pitchAccuracy, s2.pitchAccuracy),
+    pitchStability: avg(s1.pitchStability, s2.pitchStability),
+    rhythmPresence: avg(s1.rhythmPresence, s2.rhythmPresence),
+    dynamicsControl: avg(s1.dynamicsControl, s2.dynamicsControl),
+    grade,
+    feedback:
+      total >= 85
+        ? 'Dueto em sintonia! Ótima harmonia entre os dois cantores.'
+        : 'Bom dueto! Continuem ensaiando o entrosamento nos refrões.',
+    activeFrames: s1.activeFrames + s2.activeFrames,
+    voicedRatio: Math.round(((s1.voicedRatio + s2.voicedRatio) / 2) * 100) / 100,
+  };
 }

@@ -226,10 +226,12 @@ export class YouTubeService {
   private enrichWithCatalog(results: YouTubeSearchResult[]): YouTubeSearchResult[] {
     return results.map((item) => {
       const exact = this.catalog.getByVideoId(item.videoId);
+      const offlineCached = this.hasCachedMedia(item.videoId);
       if (exact) {
         return {
           ...item,
           isCataloged: true,
+          offlineCached,
           existingCatalogMatch: undefined,
         };
       }
@@ -237,7 +239,10 @@ export class YouTubeService {
       return {
         ...item,
         isCataloged: false,
-        existingCatalogMatch: similar ?? undefined,
+        offlineCached,
+        existingCatalogMatch: similar
+          ? { ...similar, offlineCached: this.hasCachedMedia(similar.videoId) }
+          : undefined,
       };
     });
   }
@@ -250,6 +255,62 @@ export class YouTubeService {
   public hasCachedMedia(videoId: string): boolean {
     const filePath = this.getCachedMediaPath(videoId);
     return fs.existsSync(filePath) && fs.statSync(filePath).size > 10_000;
+  }
+
+  public getCachedMediaSize(videoId: string): number {
+    const filePath = this.getCachedMediaPath(videoId);
+    if (!fs.existsSync(filePath)) return 0;
+    return fs.statSync(filePath).size;
+  }
+
+  public getOfflineCacheStatus(): {
+    totalCachedSongs: number;
+    totalSizeBytes: number;
+    cachedVideoIds: string[];
+  } {
+    if (!fs.existsSync(CACHE_MEDIA_DIR)) {
+      return { totalCachedSongs: 0, totalSizeBytes: 0, cachedVideoIds: [] };
+    }
+    const files = fs.readdirSync(CACHE_MEDIA_DIR).filter((f) => f.endsWith('.mp4'));
+    let totalSizeBytes = 0;
+    const cachedVideoIds: string[] = [];
+
+    for (const file of files) {
+      const fullPath = path.join(CACHE_MEDIA_DIR, file);
+      const stat = fs.statSync(fullPath);
+      if (stat.size > 10_000) {
+        totalSizeBytes += stat.size;
+        cachedVideoIds.push(file.replace(/\.mp4$/, ''));
+      }
+    }
+
+    return {
+      totalCachedSongs: cachedVideoIds.length,
+      totalSizeBytes,
+      cachedVideoIds,
+    };
+  }
+
+  public deleteCachedMedia(videoId: string): boolean {
+    const filePath = this.getCachedMediaPath(videoId);
+    if (!fs.existsSync(filePath)) return false;
+    fs.unlinkSync(filePath);
+    return true;
+  }
+
+  public clearAllCachedMedia(): number {
+    if (!fs.existsSync(CACHE_MEDIA_DIR)) return 0;
+    const files = fs.readdirSync(CACHE_MEDIA_DIR).filter((f) => f.endsWith('.mp4'));
+    let removed = 0;
+    for (const file of files) {
+      try {
+        fs.unlinkSync(path.join(CACHE_MEDIA_DIR, file));
+        removed++;
+      } catch {
+        // Ignora arquivo em uso
+      }
+    }
+    return removed;
   }
 
   /**

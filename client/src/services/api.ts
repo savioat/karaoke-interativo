@@ -2,6 +2,7 @@ import type {
   CatalogSong,
   Championship,
   ChampionshipFormat,
+  OfflineCacheStatus,
   PerformanceRecord,
   QueueItem,
   RankingEntry,
@@ -57,13 +58,41 @@ export const api = {
     }),
   deleteUser: (id: string) => requestJson<void>(`/api/users/${id}`, { method: 'DELETE' }),
 
-  // Pesquisa YouTube e Catalogo Git
-  searchYouTube: (q: string, karaokeMode = true) =>
-    requestJson<{ results: YouTubeSearchResult[]; catalogMatches: CatalogSong[] }>(
-      `/api/youtube/search?q=${encodeURIComponent(q)}&karaoke=${karaokeMode ? '1' : '0'}`,
+  // Pesquisa YouTube, Catalogo Git e Cache Offline
+  searchYouTube: (q: string, karaokeMode = true, offlineOnly = false) =>
+    requestJson<{
+      results: YouTubeSearchResult[];
+      catalogMatches: CatalogSong[];
+      offlineFallback?: boolean;
+      offlineMode?: boolean;
+    }>(
+      `/api/youtube/search?q=${encodeURIComponent(q)}&karaoke=${karaokeMode ? '1' : '0'}&offline=${offlineOnly ? '1' : '0'}`,
     ),
-  listCatalog: (q = '') =>
-    requestJson<CatalogSong[]>(`/api/catalog${q ? `?q=${encodeURIComponent(q)}` : ''}`),
+  listCatalog: (q = '', offlineOnly = false) =>
+    requestJson<CatalogSong[]>(
+      `/api/catalog?${new URLSearchParams({
+        ...(q ? { q } : {}),
+        ...(offlineOnly ? { offline: '1' } : {}),
+      }).toString()}`,
+    ),
+  getOfflineStatus: () => requestJson<OfflineCacheStatus>('/api/offline/status'),
+  cacheSongOffline: (
+    videoId: string,
+    meta?: { title?: string; artist?: string; channel?: string; durationSec?: number; thumbnailUrl?: string },
+  ) =>
+    requestJson<{ cached: boolean; song: CatalogSong | null; status: OfflineCacheStatus }>(
+      `/api/offline/cache/${encodeURIComponent(videoId)}`,
+      { method: 'POST', body: JSON.stringify(meta ?? {}) },
+    ),
+  removeSongOffline: (videoId: string) =>
+    requestJson<{ removed: boolean; status: OfflineCacheStatus }>(
+      `/api/offline/cache/${encodeURIComponent(videoId)}`,
+      { method: 'DELETE' },
+    ),
+  clearOfflineCache: () =>
+    requestJson<{ removedCount: number; status: OfflineCacheStatus }>('/api/offline/cache', {
+      method: 'DELETE',
+    }),
   prepareSong: (
     videoId: string,
     meta?: { title?: string; artist?: string; channel?: string; durationSec?: number; thumbnailUrl?: string },
@@ -73,7 +102,7 @@ export const api = {
       { method: 'POST', body: JSON.stringify(meta ?? {}) },
     ),
 
-  // Fila com Rotacao Justa
+  // Fila com Rotacao Justa e Modo Dueto
   addToQueue: (payload: {
     videoId: string;
     url?: string;
@@ -83,7 +112,9 @@ export const api = {
     thumbnailUrl?: string;
     durationSec?: number;
     userId: string;
+    duetUserId?: string | null;
     pitchSemitones?: number;
+    tempoRate?: number;
     championshipId?: string | null;
     championshipMatchId?: string | null;
   }) =>
@@ -96,10 +127,16 @@ export const api = {
       method: 'PATCH',
       body: JSON.stringify({ pitchSemitones }),
     }),
+  updateQueueTempo: (id: string, tempoRate: number) =>
+    requestJson<QueueItem>(`/api/queue/${id}/tempo`, {
+      method: 'PATCH',
+      body: JSON.stringify({ tempoRate }),
+    }),
   assignQueueSinger: (
     id: string,
     payload: {
       userId: string;
+      duetUserId?: string | null;
       requestedByUserId?: string;
       championshipId?: string | null;
       championshipMatchId?: string | null;

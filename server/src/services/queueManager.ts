@@ -38,10 +38,13 @@ export class QueueManager {
     thumbnailUrl: string;
     durationSec: number;
     user: UserProfile;
+    duetUser?: UserProfile | null;
     pitchSemitones?: number;
+    tempoRate?: number;
     championshipId?: string | null;
     championshipMatchId?: string | null;
   }): { item: QueueItem; startedImmediately: boolean } {
+    const clampedTempo = Math.round(Math.max(0.75, Math.min(1.25, input.tempoRate ?? 1.0)) * 100) / 100;
     const item: QueueItem = {
       id: crypto.randomUUID(),
       videoId: input.videoId,
@@ -54,7 +57,12 @@ export class QueueManager {
       userName: input.user.name,
       userAvatarEmoji: input.user.avatarEmoji,
       userAvatarColor: input.user.avatarColor,
+      duetUserId: input.duetUser?.id ?? null,
+      duetUserName: input.duetUser?.name ?? null,
+      duetUserAvatarEmoji: input.duetUser?.avatarEmoji ?? null,
+      duetUserAvatarColor: input.duetUser?.avatarColor ?? null,
       pitchSemitones: Math.max(-6, Math.min(6, Math.round(input.pitchSemitones ?? 0))),
+      tempoRate: clampedTempo,
       status: 'queued',
       championshipId: input.championshipId ?? null,
       championshipMatchId: input.championshipMatchId ?? null,
@@ -130,28 +138,59 @@ export class QueueManager {
   }
 
   /**
-   * Atribui ou altera quem vai cantar uma musica (tanto no palco quanto na fila).
+   * Atribui ou altera quem vai cantar uma musica (incluindo segundo cantor para Modo Dueto).
    */
   public assignSinger(
     itemId: string,
     user: UserProfile,
-    championship?: { championshipId?: string | null; championshipMatchId?: string | null },
+    options?: {
+      duetUser?: UserProfile | null;
+      clearDuet?: boolean;
+      championshipId?: string | null;
+      championshipMatchId?: string | null;
+    },
   ): QueueItem | null {
-    const applyFields = (target: QueueItem): QueueItem => ({
-      ...target,
-      userId: user.id,
-      userName: user.name,
-      userAvatarEmoji: user.avatarEmoji,
-      userAvatarColor: user.avatarColor,
-      championshipId:
-        championship?.championshipId !== undefined
-          ? championship.championshipId
-          : target.championshipId,
-      championshipMatchId:
-        championship?.championshipMatchId !== undefined
-          ? championship.championshipMatchId
-          : target.championshipMatchId,
-    });
+    const applyFields = (target: QueueItem): QueueItem => {
+      let duetUserId = target.duetUserId ?? null;
+      let duetUserName = target.duetUserName ?? null;
+      let duetUserAvatarEmoji = target.duetUserAvatarEmoji ?? null;
+      let duetUserAvatarColor = target.duetUserAvatarColor ?? null;
+
+      if (options?.clearDuet || options?.duetUser === null) {
+        duetUserId = null;
+        duetUserName = null;
+        duetUserAvatarEmoji = null;
+        duetUserAvatarColor = null;
+      } else if (options?.duetUser && options.duetUser.id !== user.id) {
+        duetUserId = options.duetUser.id;
+        duetUserName = options.duetUser.name;
+        duetUserAvatarEmoji = options.duetUser.avatarEmoji;
+        duetUserAvatarColor = options.duetUser.avatarColor;
+      } else if (duetUserId === user.id) {
+        duetUserId = null;
+        duetUserName = null;
+        duetUserAvatarEmoji = null;
+        duetUserAvatarColor = null;
+      }
+
+      return {
+        ...target,
+        userId: user.id,
+        userName: user.name,
+        userAvatarEmoji: user.avatarEmoji,
+        userAvatarColor: user.avatarColor,
+        duetUserId,
+        duetUserName,
+        duetUserAvatarEmoji,
+        duetUserAvatarColor,
+        championshipId:
+          options?.championshipId !== undefined ? options.championshipId : target.championshipId,
+        championshipMatchId:
+          options?.championshipMatchId !== undefined
+            ? options.championshipMatchId
+            : target.championshipMatchId,
+      };
+    };
 
     if (this.currentItem && this.currentItem.id === itemId) {
       this.currentItem = applyFields(this.currentItem);
@@ -162,6 +201,18 @@ export class QueueManager {
     if (idx === -1) return null;
     this.queue[idx] = applyFields(this.queue[idx]);
     return this.queue[idx];
+  }
+
+  public updateTempo(itemId: string, tempoRate: number): QueueItem | null {
+    const clamped = Math.round(Math.max(0.75, Math.min(1.25, tempoRate)) * 100) / 100;
+    if (this.currentItem && this.currentItem.id === itemId) {
+      this.currentItem = { ...this.currentItem, tempoRate: clamped };
+      return this.currentItem;
+    }
+    const found = this.queue.find((i) => i.id === itemId);
+    if (!found) return null;
+    found.tempoRate = clamped;
+    return found;
   }
 
   public removeFromQueue(itemId: string): boolean {

@@ -14,6 +14,7 @@ import { QueueManager } from '../server/src/services/queueManager.js';
 import { KaraokeDatabase } from '../server/src/services/database.js';
 import { analyzePcmSamples } from '../server/src/services/dspAnalyzer.js';
 import { detectPitchYin, VocalScoringSession } from '../client/src/audio/scoringEngine.js';
+import { combineDuetScores } from '../client/src/audio/audioEngine.js';
 import { startKaraokeServer } from '../server/src/index.js';
 
 function createTempDir(): string {
@@ -384,6 +385,71 @@ describe('Integração HTTP do servidor', () => {
       const perf = (await perfRes.json()) as { championshipId: string | null; championshipMatchId: string | null };
       expect(perf.championshipId).not.toBeNull();
       expect(perf.championshipMatchId).not.toBeNull();
+
+      // Fase 2: Modo Dueto, Tempo e Cache Offline
+      const duetQueueRes = await fetch(`${base}/api/queue`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          videoId: 'duetvid1234',
+          title: 'Shallow',
+          artist: 'Dueto',
+          userId: user.id,
+          duetUserId: guest.id,
+          tempoRate: 0.9,
+        }),
+      });
+      expect(duetQueueRes.status).toBe(201);
+      const duetQueued = (await duetQueueRes.json()) as {
+        item: { id: string; duetUserId: string | null; tempoRate: number };
+      };
+      expect(duetQueued.item.duetUserId).toBe(guest.id);
+      expect(duetQueued.item.tempoRate).toBe(0.9);
+
+      const tempoRes = await fetch(`${base}/api/queue/${duetQueued.item.id}/tempo`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tempoRate: 1.15 }),
+      });
+      expect(tempoRes.status).toBe(200);
+      const tempoUpdated = (await tempoRes.json()) as { tempoRate: number };
+      expect(tempoUpdated.tempoRate).toBe(1.15);
+
+      const offlineStatusRes = await fetch(`${base}/api/offline/status`);
+      expect(offlineStatusRes.status).toBe(200);
+      const offlineStatus = (await offlineStatusRes.json()) as { totalCachedSongs: number };
+      expect(typeof offlineStatus.totalCachedSongs).toBe('number');
+
+      const offlineSearchRes = await fetch(`${base}/api/youtube/search?q=evidencias&offline=1`);
+      expect(offlineSearchRes.status).toBe(200);
+
+      // Valida combinacao de nota de Dueto
+      const duetCombined = combineDuetScores(
+        {
+          total: 86,
+          pitchAccuracy: 88,
+          pitchStability: 84,
+          rhythmPresence: 85,
+          dynamicsControl: 87,
+          grade: 'A',
+          feedback: '',
+          activeFrames: 60,
+          voicedRatio: 0.6,
+        },
+        {
+          total: 84,
+          pitchAccuracy: 82,
+          pitchStability: 86,
+          rhythmPresence: 84,
+          dynamicsControl: 84,
+          grade: 'A',
+          feedback: '',
+          activeFrames: 55,
+          voicedRatio: 0.58,
+        },
+      );
+      expect(duetCombined.total).toBeGreaterThanOrEqual(85);
+      expect(duetCombined.activeFrames).toBe(115);
     } finally {
       await srv.close();
     }

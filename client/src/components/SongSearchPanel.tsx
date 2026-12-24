@@ -1,7 +1,20 @@
 import React, { useEffect, useId, useState } from 'react';
-import { CheckCircle2, History, PlusCircle, Search, Sparkles, AlertTriangle } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Download,
+  HardDrive,
+  History,
+  PlusCircle,
+  Search,
+  Sparkles,
+  Trash2,
+  Users,
+  WifiOff,
+} from 'lucide-react';
 import type {
   CatalogSong,
+  OfflineCacheStatus,
   SongRecommendation,
   UserProfile,
   YouTubeSearchResult,
@@ -9,10 +22,16 @@ import type {
 import { api } from '../services/api';
 
 interface SongSearchPanelProps {
+  users: UserProfile[];
   selectedUser: UserProfile | null;
   activeChampionshipMatch?: { championshipId: string; matchId: string; label: string } | null;
   onClearChampionshipMatch?: () => void;
   onSongAdded: (message: string) => void;
+}
+
+function formatBytesMb(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 MB';
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 function formatDuration(sec: number): string {
@@ -23,6 +42,7 @@ function formatDuration(sec: number): string {
 }
 
 export function SongSearchPanel({
+  users,
   selectedUser,
   activeChampionshipMatch,
   onClearChampionshipMatch,
@@ -30,8 +50,12 @@ export function SongSearchPanel({
 }: SongSearchPanelProps) {
   const [query, setQuery] = useState('');
   const [karaokeFilter, setKaraokeFilter] = useState(true);
+  const [offlineOnly, setOfflineOnly] = useState(false);
+  const [duetUserId, setDuetUserId] = useState<string>('');
   const [results, setResults] = useState<YouTubeSearchResult[]>([]);
   const [catalogSongs, setCatalogSongs] = useState<CatalogSong[]>([]);
+  const [offlineStatus, setOfflineStatus] = useState<OfflineCacheStatus | null>(null);
+  const [cachingId, setCachingId] = useState<string | null>(null);
   const [recommendations, setRecommendations] = useState<SongRecommendation[]>([]);
   const [activeTab, setActiveTab] = useState<'search' | 'catalog' | 'recommendations'>('search');
   const [loading, setLoading] = useState(false);
@@ -40,8 +64,13 @@ export function SongSearchPanel({
 
   const searchInputId = useId();
 
+  const refreshCatalogAndOffline = () => {
+    void api.listCatalog('', false).then(setCatalogSongs).catch(() => {});
+    void api.getOfflineStatus().then(setOfflineStatus).catch(() => {});
+  };
+
   useEffect(() => {
-    void api.listCatalog().then(setCatalogSongs).catch(() => {});
+    refreshCatalogAndOffline();
   }, []);
 
   useEffect(() => {
@@ -55,18 +84,58 @@ export function SongSearchPanel({
     setError(null);
     setActiveTab('search');
     try {
-      const data = await api.searchYouTube(trimmed, karaokeFilter);
+      const data = await api.searchYouTube(trimmed, karaokeFilter, offlineOnly);
       setResults(data.results);
+      if (data.offlineFallback) {
+        setError('Sem acesso ao YouTube no momento — exibindo músicas salvas no Cache Offline.');
+      }
       if (data.catalogMatches.length > 0) {
         setCatalogSongs(data.catalogMatches);
       }
     } catch (err) {
       setError((err as Error).message);
-      const local = await api.listCatalog(trimmed).catch(() => []);
+      const local = await api.listCatalog(trimmed, offlineOnly).catch(() => []);
       setCatalogSongs(local);
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleCacheOffline = async (song: {
+    videoId: string;
+    title: string;
+    artist: string;
+    channel?: string;
+    durationSec?: number;
+    thumbnailUrl?: string;
+  }) => {
+    setCachingId(song.videoId);
+    setError(null);
+    try {
+      const res = await api.cacheSongOffline(song.videoId, song);
+      setOfflineStatus(res.status);
+      refreshCatalogAndOffline();
+      onSongAdded(`💾 "${song.title}" salva no Cache Offline!`);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setCachingId(null);
+    }
+  };
+
+  const handleRemoveOffline = async (videoId: string) => {
+    const res = await api.removeSongOffline(videoId);
+    setOfflineStatus(res.status);
+    refreshCatalogAndOffline();
+  };
+
+  const handleClearOfflineCache = async () => {
+    if (!window.confirm('Apagar todos os vídeos do cache offline local? (O catálogo JSON do Git permanece salvo.)')) {
+      return;
+    }
+    const res = await api.clearOfflineCache();
+    setOfflineStatus(res.status);
+    refreshCatalogAndOffline();
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -90,6 +159,7 @@ export function SongSearchPanel({
     setAddingId(song.videoId);
     setError(null);
     try {
+      const validDuetId = duetUserId && duetUserId !== selectedUser.id ? duetUserId : null;
       const resp = await api.addToQueue({
         videoId: song.videoId,
         url: song.url,
@@ -99,16 +169,19 @@ export function SongSearchPanel({
         thumbnailUrl: song.thumbnailUrl,
         durationSec: song.durationSec,
         userId: selectedUser.id,
+        duetUserId: validDuetId,
         championshipId: activeChampionshipMatch?.championshipId ?? null,
         championshipMatchId: activeChampionshipMatch?.matchId ?? null,
       });
       onClearChampionshipMatch?.();
+      const duetPartner = validDuetId ? users.find((u) => u.id === validDuetId) : null;
+      const singerLabel = duetPartner ? `${selectedUser.name} + ${duetPartner.name}` : selectedUser.name;
       onSongAdded(
         resp.startedImmediately
-          ? `"${song.title}" carregada no palco para ${selectedUser.name}!`
-          : `"${song.title}" entrou na fila para ${selectedUser.name} (posição #${resp.position}).`,
+          ? `"${song.title}" carregada no palco para ${singerLabel}!`
+          : `"${song.title}" entrou na fila para ${singerLabel} (posição #${resp.position}).`,
       );
-      void api.listCatalog().then(setCatalogSongs).catch(() => {});
+      refreshCatalogAndOffline();
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -199,6 +272,16 @@ export function SongSearchPanel({
           />
           <span>+ karaokê</span>
         </label>
+        <label className="flex items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-950 px-3 py-2 text-xs text-slate-300">
+          <input
+            type="checkbox"
+            checked={offlineOnly}
+            onChange={(e) => setOfflineOnly(e.target.checked)}
+            className="accent-emerald-500"
+          />
+          <WifiOff className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+          <span>Offline</span>
+        </label>
         <button
           type="submit"
           disabled={loading}
@@ -207,6 +290,31 @@ export function SongSearchPanel({
           {loading ? 'Buscando...' : 'Buscar'}
         </button>
       </form>
+
+      {/* Seletor opcional de Modo Dueto ao adicionar musicas */}
+      {users.length >= 2 && selectedUser && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800/80 bg-slate-950/60 px-3 py-2 text-xs">
+          <span className="inline-flex items-center gap-1.5 text-slate-300">
+            <Users className="h-3.5 w-3.5 text-fuchsia-400" aria-hidden="true" />
+            Adicionar para <strong>{selectedUser.name}</strong> em:
+          </span>
+          <select
+            aria-label="Selecionar parceiro de dueto opcional"
+            value={duetUserId}
+            onChange={(e) => setDuetUserId(e.target.value)}
+            className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white focus:border-fuchsia-500 focus:outline-none"
+          >
+            <option value="">Solo (1 cantor)</option>
+            {users
+              .filter((u) => u.id !== selectedUser.id)
+              .map((u) => (
+                <option key={u.id} value={u.id}>
+                  Dueto com {u.avatarEmoji} {u.name}
+                </option>
+              ))}
+          </select>
+        </div>
+      )}
 
       {error && (
         <div role="alert" className="mb-3 rounded-xl border border-red-500/40 bg-red-500/15 px-3 py-2 text-xs text-red-200">
@@ -243,6 +351,15 @@ export function SongSearchPanel({
                       >
                         <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                         Catalogada
+                      </span>
+                    )}
+                    {item.offlineCached && (
+                      <span
+                        title="Disponível no cache local (Modo Offline)"
+                        className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-cyan-500/20 px-2 py-0.5 text-[10px] font-medium text-cyan-300"
+                      >
+                        <HardDrive className="h-3 w-3" aria-hidden="true" />
+                        Offline OK
                       </span>
                     )}
                   </div>
@@ -286,43 +403,95 @@ export function SongSearchPanel({
         </div>
       )}
 
-      {/* ABA 2: HISTORICO / CATALOGO GIT */}
+      {/* ABA 2: HISTORICO / CATALOGO GIT + CACHE OFFLINE */}
       {activeTab === 'catalog' && (
-        <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
-          {catalogSongs.length === 0 ? (
-            <p className="py-6 text-center text-xs text-slate-400">
-              Nenhuma música catalogada ainda. As músicas tocadas ficam salvas em <code>catalog/songs/</code> para reuso imediato.
-            </p>
-          ) : (
-            catalogSongs.map((song) => (
-              <div
-                key={song.videoId}
-                className="flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-950/70 p-2.5"
-              >
-                <img
-                  src={song.thumbnailUrl}
-                  alt=""
-                  className="h-12 w-20 shrink-0 rounded-lg object-cover bg-slate-800"
-                />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-semibold text-white">{song.title}</p>
-                  <p className="truncate text-xs text-slate-400">
-                    {song.artist} • {song.playCount}x tocada
-                    {song.analysis ? ` • ${song.analysis.keyName} • ${song.analysis.bpm} BPM` : ''}
-                  </p>
-                </div>
+        <div className="space-y-2.5">
+          {offlineStatus && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/30 bg-cyan-500/10 px-3 py-2 text-xs text-cyan-100">
+              <span className="inline-flex items-center gap-1.5">
+                <HardDrive className="h-4 w-4 text-cyan-400" aria-hidden="true" />
+                <strong>Cache Offline:</strong> {offlineStatus.totalCachedSongs} música(s) pronta(s) •{' '}
+                {formatBytesMb(offlineStatus.totalSizeBytes)}
+              </span>
+              {offlineStatus.totalCachedSongs > 0 && (
                 <button
                   type="button"
-                  disabled={addingId === song.videoId}
-                  onClick={() => enqueueSong(song)}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                  onClick={() => void handleClearOfflineCache()}
+                  className="rounded-lg border border-red-500/40 bg-red-500/15 px-2.5 py-1 text-[11px] font-medium text-red-200 hover:bg-red-500/30"
                 >
-                  <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                  Repetir
+                  Limpar cache de vídeo
                 </button>
-              </div>
-            ))
+              )}
+            </div>
           )}
+
+          <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
+            {catalogSongs.length === 0 ? (
+              <p className="py-6 text-center text-xs text-slate-400">
+                Nenhuma música catalogada ainda. As músicas tocadas ficam salvas em <code>catalog/songs/</code> para reuso imediato.
+              </p>
+            ) : (
+              catalogSongs.map((song) => (
+                <div
+                  key={song.videoId}
+                  className="flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-950/70 p-2.5"
+                >
+                  <img
+                    src={song.thumbnailUrl}
+                    alt=""
+                    className="h-12 w-20 shrink-0 rounded-lg object-cover bg-slate-800"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <p className="truncate text-sm font-semibold text-white">{song.title}</p>
+                      {song.offlineCached && (
+                        <span className="shrink-0 rounded-full bg-cyan-500/20 px-2 py-0.5 text-[10px] font-medium text-cyan-300">
+                          Offline ({formatBytesMb(song.offlineSizeBytes ?? 0)})
+                        </span>
+                      )}
+                    </div>
+                    <p className="truncate text-xs text-slate-400">
+                      {song.artist} • {song.playCount}x tocada
+                      {song.analysis ? ` • ${song.analysis.keyName} • ${song.analysis.bpm} BPM` : ''}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {song.offlineCached ? (
+                      <button
+                        type="button"
+                        title="Remover vídeo do cache offline"
+                        aria-label={`Remover ${song.title} do cache offline`}
+                        onClick={() => void handleRemoveOffline(song.videoId)}
+                        className="rounded-xl border border-slate-700 p-1.5 text-slate-400 hover:bg-red-500/20 hover:text-red-300"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={cachingId === song.videoId}
+                        title="Baixar para tocar sem internet (Modo Offline)"
+                        onClick={() => void handleCacheOffline(song)}
+                        className="inline-flex items-center gap-1 rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1.5 text-xs font-medium text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-50"
+                      >
+                        <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                        {cachingId === song.videoId ? '...' : 'Offline'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={addingId === song.videoId}
+                      onClick={() => enqueueSong(song)}
+                      className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-500 disabled:opacity-50"
+                    >
+                      <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                      Repetir
+                    </button>
+                  </div>
+                </div>
+              ))
+            )}
+          </div>
         </div>
       )}
 

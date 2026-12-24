@@ -1,10 +1,13 @@
 import React from 'react';
 import {
   Activity,
+  AudioLines,
+  Gauge,
   Headphones,
   Mic,
   MicOff,
   Music,
+  Radio,
   ShieldAlert,
   Sliders,
   Smartphone,
@@ -71,6 +74,22 @@ export function MixerAndSyncPanel({
               Liberar Áudio do Navegador
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => onChangeSettings({ fillerMusicEnabled: !settings.fillerMusicEnabled })}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+              settings.fillerMusicEnabled
+                ? 'border-indigo-500/60 bg-indigo-500/15 text-indigo-200'
+                : 'border-slate-700 bg-slate-950 text-slate-400'
+            }`}
+          >
+            <Radio className="h-3.5 w-3.5" aria-hidden="true" />
+            Som Ambiente: {settings.fillerMusicEnabled ? 'ON' : 'OFF'}
+            {meters.fillerMusicPlaying && (
+              <span className="ml-1 h-2 w-2 animate-pulse rounded-full bg-indigo-400" title="Tocando música ambiente" />
+            )}
+          </button>
 
           <button
             type="button"
@@ -224,113 +243,240 @@ export function MixerAndSyncPanel({
         </div>
       </div>
 
-      {/* Controles de Tom (Pitch Shift) + Sync (Adiantar/Atrasar) */}
+      {/* Controles de Tom (Pitch Shift), Andamento (Tempo), Voz Guia & Sync */}
       <div className="mt-3 grid gap-3 md:grid-cols-2">
-        <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
-          <div className="mb-2 flex items-center justify-between text-xs">
-            <span className="font-medium text-slate-200">Ajuste de Tom (Pitch Shift)</span>
-            <span className="rounded-md bg-slate-800 px-2 py-0.5 font-mono text-fuchsia-300">
-              {settings.pitchSemitones > 0 ? `+${settings.pitchSemitones}` : settings.pitchSemitones} st
-            </span>
+        <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-3">
+          {/* Pitch Shift */}
+          <div>
+            <div className="mb-1.5 flex items-center justify-between text-xs">
+              <span className="font-medium text-slate-200">Ajuste de Tom (Pitch Shift)</span>
+              <span className="rounded-md bg-slate-800 px-2 py-0.5 font-mono text-fuchsia-300">
+                {settings.pitchSemitones > 0 ? `+${settings.pitchSemitones}` : settings.pitchSemitones} st
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  onChangeSettings({ pitchSemitones: Math.max(-6, settings.pitchSemitones - 1) })
+                }
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-bold hover:bg-slate-800"
+              >
+                -1
+              </button>
+              <input
+                type="range"
+                aria-label="Ajuste de tom em semitons"
+                min={-6}
+                max={6}
+                step={1}
+                value={settings.pitchSemitones}
+                onChange={(e) => onChangeSettings({ pitchSemitones: Number(e.target.value) })}
+                className="flex-1 accent-fuchsia-500"
+              />
+              <button
+                type="button"
+                onClick={() =>
+                  onChangeSettings({ pitchSemitones: Math.min(6, settings.pitchSemitones + 1) })
+                }
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-bold hover:bg-slate-800"
+              >
+                +1
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeSettings({ pitchSemitones: 0 })}
+                className="rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-400 hover:text-white"
+              >
+                0
+              </button>
+            </div>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() =>
-                onChangeSettings({ pitchSemitones: Math.max(-6, settings.pitchSemitones - 1) })
-              }
-              className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-bold hover:bg-slate-800"
-            >
-              -1
-            </button>
-            <input
-              type="range"
-              aria-label="Ajuste de tom em semitons"
-              min={-6}
-              max={6}
-              step={1}
-              value={settings.pitchSemitones}
-              onChange={(e) => onChangeSettings({ pitchSemitones: Number(e.target.value) })}
-              className="flex-1 accent-fuchsia-500"
-            />
-            <button
-              type="button"
-              onClick={() =>
-                onChangeSettings({ pitchSemitones: Math.min(6, settings.pitchSemitones + 1) })
-              }
-              className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-bold hover:bg-slate-800"
-            >
-              +1
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeSettings({ pitchSemitones: 0 })}
-              className="rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-400 hover:text-white"
-            >
-              0
-            </button>
+
+          {/* Andamento (Tempo) sem mudar o tom */}
+          <div className="border-t border-slate-800/80 pt-2.5">
+            <div className="mb-1.5 flex items-center justify-between text-xs">
+              <span className="flex items-center gap-1.5 font-medium text-slate-200">
+                <Gauge className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+                Andamento (Tempo — mantém tom)
+              </span>
+              <span className="rounded-md bg-slate-800 px-2 py-0.5 font-mono text-cyan-300">
+                {Math.round(settings.tempoRate * 100)}%
+                {analysis ? ` (${Math.round(analysis.bpm * settings.tempoRate)} BPM)` : ''}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  onChangeSettings({
+                    tempoRate: Math.round(Math.max(0.75, settings.tempoRate - 0.05) * 100) / 100,
+                  })
+                }
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-xs font-bold hover:bg-slate-800"
+              >
+                -5%
+              </button>
+              <input
+                type="range"
+                aria-label="Ajuste de andamento da música"
+                min={75}
+                max={125}
+                step={5}
+                value={Math.round(settings.tempoRate * 100)}
+                onChange={(e) => onChangeSettings({ tempoRate: Number(e.target.value) / 100 })}
+                className="flex-1 accent-cyan-500"
+              />
+              <button
+                type="button"
+                onClick={() =>
+                  onChangeSettings({
+                    tempoRate: Math.round(Math.min(1.25, settings.tempoRate + 0.05) * 100) / 100,
+                  })
+                }
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-xs font-bold hover:bg-slate-800"
+              >
+                +5%
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeSettings({ tempoRate: 1.0 })}
+                className="rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-400 hover:text-white"
+              >
+                1x
+              </button>
+            </div>
+          </div>
+
+          {/* Controle de Voz Guia (Mid/Side) */}
+          <div className="border-t border-slate-800/80 pt-2.5">
+            <div className="mb-1.5 flex items-center justify-between text-xs">
+              <span className="flex items-center gap-1.5 font-medium text-slate-200">
+                <AudioLines className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+                Controle de Voz Guia (Centro)
+              </span>
+              <span className="font-mono text-[11px] text-emerald-300">
+                {settings.guideVocalLevel === 50
+                  ? 'Original'
+                  : settings.guideVocalLevel < 50
+                    ? `Atenuar (${settings.guideVocalLevel}%)`
+                    : `Reforçar (${settings.guideVocalLevel}%)`}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => onChangeSettings({ guideVocalLevel: 10 })}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[10px] text-slate-300 hover:bg-slate-800"
+              >
+                Menos voz
+              </button>
+              <input
+                type="range"
+                aria-label="Controle de voz guia"
+                min={0}
+                max={100}
+                step={5}
+                value={settings.guideVocalLevel}
+                onChange={(e) => onChangeSettings({ guideVocalLevel: Number(e.target.value) })}
+                className="flex-1 accent-emerald-500"
+              />
+              <button
+                type="button"
+                onClick={() => onChangeSettings({ guideVocalLevel: 50 })}
+                className="rounded-lg border border-slate-700 px-2 py-1 text-[10px] text-slate-400 hover:text-white"
+              >
+                50%
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeSettings({ guideVocalLevel: 90 })}
+                className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[10px] text-emerald-200 hover:bg-slate-800"
+              >
+                + Guia
+              </button>
+            </div>
           </div>
         </div>
 
-        <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
-          <div className="mb-2 flex items-center justify-between text-xs">
-            <span className="flex items-center gap-1.5 font-medium text-slate-200">
-              <Activity className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-              Sync & Latência (Adiantar / Atrasar)
-            </span>
-            <button
-              type="button"
-              onClick={onPlaySyncBeep}
-              className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-200 hover:bg-amber-500/25"
-            >
-              Bip de teste
-            </button>
+        <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-3">
+          <div>
+            <div className="mb-2 flex items-center justify-between text-xs">
+              <span className="flex items-center gap-1.5 font-medium text-slate-200">
+                <Activity className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                Sync & Latência (Adiantar / Atrasar)
+              </span>
+              <button
+                type="button"
+                onClick={onPlaySyncBeep}
+                className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-200 hover:bg-amber-500/25"
+              >
+                Bip de teste
+              </button>
+            </div>
+
+            <div className="space-y-2 text-[11px]">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-slate-400">Atraso áudio música: {settings.audioDelayMs} ms</span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => onNudgeVideoSync(-100)}
+                    className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-200 hover:bg-slate-700"
+                    title="Adiantar vídeo em 100ms"
+                  >
+                    -100ms
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNudgeVideoSync(100)}
+                    className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-200 hover:bg-slate-700"
+                    title="Atrasar vídeo em 100ms"
+                  >
+                    +100ms
+                  </button>
+                </div>
+              </div>
+              <input
+                type="range"
+                aria-label="Atraso do áudio da música em milissegundos"
+                min={0}
+                max={500}
+                step={10}
+                value={settings.audioDelayMs}
+                onChange={(e) => onChangeSettings({ audioDelayMs: Number(e.target.value) })}
+                className="w-full accent-amber-500"
+              />
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">Compensação mic (nota): {settings.micLatencyMs} ms</span>
+              </div>
+              <input
+                type="range"
+                aria-label="Compensação de latência do microfone em milissegundos"
+                min={0}
+                max={500}
+                step={10}
+                value={settings.micLatencyMs}
+                onChange={(e) => onChangeSettings({ micLatencyMs: Number(e.target.value) })}
+                className="w-full accent-amber-400"
+              />
+            </div>
           </div>
 
-          <div className="space-y-2 text-[11px]">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-slate-400">Atraso áudio música: {settings.audioDelayMs} ms</span>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => onNudgeVideoSync(-100)}
-                  className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-200 hover:bg-slate-700"
-                  title="Adiantar vídeo em 100ms"
-                >
-                  -100ms
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onNudgeVideoSync(100)}
-                  className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-200 hover:bg-slate-700"
-                  title="Atrasar vídeo em 100ms"
-                >
-                  +100ms
-                </button>
-              </div>
+          {/* Volume da Musica Ambiente nos intervalos */}
+          <div className="border-t border-slate-800/80 pt-2.5 text-[11px]">
+            <div className="mb-1 flex items-center justify-between">
+              <span className="text-slate-300">Volume da Música Ambiente (intervalos)</span>
+              <span className="font-mono text-indigo-300">{Math.round(settings.fillerMusicVolume * 100)}%</span>
             </div>
             <input
               type="range"
-              aria-label="Atraso do áudio da música em milissegundos"
+              aria-label="Volume da música ambiente nos intervalos"
               min={0}
-              max={500}
-              step={10}
-              value={settings.audioDelayMs}
-              onChange={(e) => onChangeSettings({ audioDelayMs: Number(e.target.value) })}
-              className="w-full accent-amber-500"
-            />
-            <div className="flex items-center justify-between">
-              <span className="text-slate-400">Compensação mic (nota): {settings.micLatencyMs} ms</span>
-            </div>
-            <input
-              type="range"
-              aria-label="Compensação de latência do microfone em milissegundos"
-              min={0}
-              max={500}
-              step={10}
-              value={settings.micLatencyMs}
-              onChange={(e) => onChangeSettings({ micLatencyMs: Number(e.target.value) })}
-              className="w-full accent-amber-400"
+              max={100}
+              value={Math.round(settings.fillerMusicVolume * 100)}
+              onChange={(e) => onChangeSettings({ fillerMusicVolume: Number(e.target.value) / 100 })}
+              className="w-full accent-indigo-500"
             />
           </div>
         </div>
