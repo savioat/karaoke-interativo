@@ -1,0 +1,340 @@
+import React from 'react';
+import {
+  Activity,
+  Headphones,
+  Mic,
+  MicOff,
+  Music,
+  ShieldAlert,
+  Sliders,
+  Smartphone,
+  Volume2,
+  Wand2,
+} from 'lucide-react';
+import type { ConnectedMobileMic, SongAnalysis } from '../../../shared/types';
+import type { LiveMeters, MixerSettings } from '../audio/audioEngine';
+
+interface MixerAndSyncPanelProps {
+  settings: MixerSettings;
+  meters: LiveMeters;
+  notebookMicEnabled: boolean;
+  connectedMics: ConnectedMobileMic[];
+  analysis: SongAnalysis | null;
+  onChangeSettings: (patch: Partial<MixerSettings>) => void;
+  onToggleNotebookMic: () => void;
+  onNudgeVideoSync: (deltaMs: number) => void;
+  onPlaySyncBeep: () => void;
+  onResumeAudio: () => void;
+}
+
+function LevelBar({ value, colorClass }: { value: number; colorClass: string }) {
+  const pct = Math.round(Math.min(100, Math.max(0, value * 100)));
+  return (
+    <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+      <div
+        className={`h-full transition-all duration-75 ${colorClass}`}
+        style={{ width: `${pct}%` }}
+      />
+    </div>
+  );
+}
+
+export function MixerAndSyncPanel({
+  settings,
+  meters,
+  notebookMicEnabled,
+  connectedMics,
+  analysis,
+  onChangeSettings,
+  onToggleNotebookMic,
+  onNudgeVideoSync,
+  onPlaySyncBeep,
+  onResumeAudio,
+}: MixerAndSyncPanelProps) {
+  return (
+    <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 backdrop-blur">
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Sliders className="h-4 w-4 text-fuchsia-400" aria-hidden="true" />
+          <h2 className="text-sm font-semibold uppercase tracking-wider text-slate-200">
+            Mixer de Áudio, Tom & Sync
+          </h2>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {meters.audioSuspended && (
+            <button
+              type="button"
+              onClick={onResumeAudio}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/60 bg-amber-500/20 px-3 py-1.5 text-xs font-semibold text-amber-200 hover:bg-amber-500/30"
+            >
+              Liberar Áudio do Navegador
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => onChangeSettings({ antiFeedback: !settings.antiFeedback })}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+              settings.antiFeedback
+                ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-200'
+                : 'border-slate-700 bg-slate-950 text-slate-400'
+            }`}
+          >
+            <ShieldAlert className="h-3.5 w-3.5" aria-hidden="true" />
+            Anti-Microfonia: {settings.antiFeedback ? 'ON' : 'OFF'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onChangeSettings({ autoMix: !settings.autoMix })}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+              settings.autoMix
+                ? 'border-fuchsia-500/60 bg-fuchsia-500/20 text-fuchsia-200'
+                : 'border-slate-700 bg-slate-950 text-slate-400'
+            }`}
+          >
+            <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
+            Mixer Automático: {settings.autoMix ? 'ON' : 'OFF'}
+            {meters.autoDuckingActive && (
+              <span className="ml-1 h-2 w-2 rounded-full bg-emerald-400" title="Auto-ducking ativo" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onChangeSettings({ autoNormalize: !settings.autoNormalize })}
+            className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1.5 text-xs font-medium transition ${
+              settings.autoNormalize
+                ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200'
+                : 'border-slate-700 bg-slate-950 text-slate-400'
+            }`}
+          >
+            Normalizar Volume {analysis ? `(${analysis.recommendedGainDb >= 0 ? '+' : ''}${analysis.recommendedGainDb} dB)` : ''}
+          </button>
+        </div>
+      </div>
+
+      <div className="grid gap-3 md:grid-cols-3">
+        {/* Canal 1: Musica do Video */}
+        <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+          <div className="mb-1.5 flex items-center justify-between text-xs">
+            <span className="flex items-center gap-1.5 font-medium text-slate-200">
+              <Music className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+              Música (Vídeo)
+            </span>
+            <span className="font-mono text-slate-400">{Math.round(settings.musicVolume * 100)}%</span>
+          </div>
+          <input
+            type="range"
+            aria-label="Volume da música"
+            min={0}
+            max={150}
+            value={Math.round(settings.musicVolume * 100)}
+            onChange={(e) => onChangeSettings({ musicVolume: Number(e.target.value) / 100 })}
+            className="mb-2 w-full accent-cyan-500"
+          />
+          <LevelBar value={meters.musicLevel} colorClass="bg-cyan-400" />
+          {analysis && (
+            <p className="mt-2 text-[11px] text-slate-400">
+              Tom original: <strong className="text-slate-200">{analysis.keyName}</strong> • {analysis.bpm} BPM
+            </p>
+          )}
+        </div>
+
+        {/* Canal 2: Microfone do Notebook */}
+        <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+          <div className="mb-1.5 flex items-center justify-between text-xs">
+            <span className="flex items-center gap-1.5 font-medium text-slate-200">
+              {notebookMicEnabled ? (
+                <Mic className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
+              ) : (
+                <MicOff className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+              )}
+              Mic Notebook
+            </span>
+            <button
+              type="button"
+              onClick={onToggleNotebookMic}
+              className={`rounded-lg px-2 py-0.5 text-[11px] font-semibold ${
+                notebookMicEnabled
+                  ? 'bg-emerald-500/20 text-emerald-300'
+                  : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+              }`}
+            >
+              {notebookMicEnabled ? 'Ligado' : 'Ativar'}
+            </button>
+          </div>
+          <input
+            type="range"
+            aria-label="Volume do microfone do notebook"
+            min={0}
+            max={200}
+            value={Math.round(settings.notebookMicVolume * 100)}
+            onChange={(e) => onChangeSettings({ notebookMicVolume: Number(e.target.value) / 100 })}
+            className="mb-2 w-full accent-emerald-500"
+          />
+          <LevelBar value={meters.notebookMicLevel} colorClass="bg-emerald-400" />
+          <label className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-400">
+            <input
+              type="checkbox"
+              checked={settings.notebookMonitorEnabled}
+              onChange={(e) => onChangeSettings({ notebookMonitorEnabled: e.target.checked })}
+              className="accent-emerald-500"
+            />
+            <Headphones className="h-3 w-3" aria-hidden="true" />
+            <span>Sair nas caixas ao vivo</span>
+          </label>
+          <p className="mt-1 text-[10px] leading-snug text-slate-500">
+            {settings.notebookMonitorEnabled
+              ? 'Anti-microfonia ativo. Use caixa afastada ou fone se houver eco.'
+              : 'Retorno desligado: pontua normalmente sem risco de microfonia.'}
+          </p>
+        </div>
+
+        {/* Canal 3: Microfone Smartphone (WebRTC) */}
+        <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+          <div className="mb-1.5 flex items-center justify-between text-xs">
+            <span className="flex items-center gap-1.5 font-medium text-slate-200">
+              <Smartphone className="h-3.5 w-3.5 text-fuchsia-400" aria-hidden="true" />
+              Mic Smartphone ({connectedMics.filter((m) => m.micActive).length})
+            </span>
+            <span className="font-mono text-slate-400">{Math.round(settings.mobileMicVolume * 100)}%</span>
+          </div>
+          <input
+            type="range"
+            aria-label="Volume do microfone do smartphone"
+            min={0}
+            max={200}
+            value={Math.round(settings.mobileMicVolume * 100)}
+            onChange={(e) => onChangeSettings({ mobileMicVolume: Number(e.target.value) / 100 })}
+            className="mb-2 w-full accent-fuchsia-500"
+          />
+          <LevelBar value={meters.mobileMicLevel} colorClass="bg-fuchsia-400" />
+          <label className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-400">
+            <input
+              type="checkbox"
+              checked={settings.mobileMonitorEnabled}
+              onChange={(e) => onChangeSettings({ mobileMonitorEnabled: e.target.checked })}
+              className="accent-fuchsia-500"
+            />
+            <Volume2 className="h-3 w-3" aria-hidden="true" />
+            <span>Sair nas caixas ao vivo</span>
+          </label>
+        </div>
+      </div>
+
+      {/* Controles de Tom (Pitch Shift) + Sync (Adiantar/Atrasar) */}
+      <div className="mt-3 grid gap-3 md:grid-cols-2">
+        <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+          <div className="mb-2 flex items-center justify-between text-xs">
+            <span className="font-medium text-slate-200">Ajuste de Tom (Pitch Shift)</span>
+            <span className="rounded-md bg-slate-800 px-2 py-0.5 font-mono text-fuchsia-300">
+              {settings.pitchSemitones > 0 ? `+${settings.pitchSemitones}` : settings.pitchSemitones} st
+            </span>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                onChangeSettings({ pitchSemitones: Math.max(-6, settings.pitchSemitones - 1) })
+              }
+              className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-bold hover:bg-slate-800"
+            >
+              -1
+            </button>
+            <input
+              type="range"
+              aria-label="Ajuste de tom em semitons"
+              min={-6}
+              max={6}
+              step={1}
+              value={settings.pitchSemitones}
+              onChange={(e) => onChangeSettings({ pitchSemitones: Number(e.target.value) })}
+              className="flex-1 accent-fuchsia-500"
+            />
+            <button
+              type="button"
+              onClick={() =>
+                onChangeSettings({ pitchSemitones: Math.min(6, settings.pitchSemitones + 1) })
+              }
+              className="rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-bold hover:bg-slate-800"
+            >
+              +1
+            </button>
+            <button
+              type="button"
+              onClick={() => onChangeSettings({ pitchSemitones: 0 })}
+              className="rounded-lg border border-slate-700 px-2 py-1 text-[11px] text-slate-400 hover:text-white"
+            >
+              0
+            </button>
+          </div>
+        </div>
+
+        <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+          <div className="mb-2 flex items-center justify-between text-xs">
+            <span className="flex items-center gap-1.5 font-medium text-slate-200">
+              <Activity className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+              Sync & Latência (Adiantar / Atrasar)
+            </span>
+            <button
+              type="button"
+              onClick={onPlaySyncBeep}
+              className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-200 hover:bg-amber-500/25"
+            >
+              Bip de teste
+            </button>
+          </div>
+
+          <div className="space-y-2 text-[11px]">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-400">Atraso áudio música: {settings.audioDelayMs} ms</span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => onNudgeVideoSync(-100)}
+                  className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-200 hover:bg-slate-700"
+                  title="Adiantar vídeo em 100ms"
+                >
+                  -100ms
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNudgeVideoSync(100)}
+                  className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-200 hover:bg-slate-700"
+                  title="Atrasar vídeo em 100ms"
+                >
+                  +100ms
+                </button>
+              </div>
+            </div>
+            <input
+              type="range"
+              aria-label="Atraso do áudio da música em milissegundos"
+              min={0}
+              max={500}
+              step={10}
+              value={settings.audioDelayMs}
+              onChange={(e) => onChangeSettings({ audioDelayMs: Number(e.target.value) })}
+              className="w-full accent-amber-500"
+            />
+            <div className="flex items-center justify-between">
+              <span className="text-slate-400">Compensação mic (nota): {settings.micLatencyMs} ms</span>
+            </div>
+            <input
+              type="range"
+              aria-label="Compensação de latência do microfone em milissegundos"
+              min={0}
+              max={500}
+              step={10}
+              value={settings.micLatencyMs}
+              onChange={(e) => onChangeSettings({ micLatencyMs: Number(e.target.value) })}
+              className="w-full accent-amber-400"
+            />
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}

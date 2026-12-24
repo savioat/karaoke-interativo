@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.runtime/
+*.log
+.DS_Store
+Thumbs.db
+.env
+.env.local
+
+# O catalogo de musicas analisadas (catalog/songs/*.json) DEVE ser versionado no Git.
+# Arquivos de midia/audio baixados ficam apenas em .runtime/cache/ (ignorados acima).
