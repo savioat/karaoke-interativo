@@ -11,6 +11,7 @@ import {
   ShieldAlert,
   Sliders,
   Smartphone,
+  Sparkles,
   Volume2,
   Wand2,
 } from 'lucide-react';
@@ -481,6 +482,175 @@ export function MixerAndSyncPanel({
           </div>
         </div>
       </div>
+
+      {/* Fase 3: Efeitos no Microfone (Reverb de Palco, Equalizador 3 bandas, Compressor e Gate) */}
+      <details className="mt-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3">
+        <summary className="flex cursor-pointer list-none items-center justify-between text-xs font-semibold text-slate-200">
+          <span className="inline-flex items-center gap-1.5">
+            <Sparkles className="h-3.5 w-3.5 text-fuchsia-400" aria-hidden="true" />
+            Efeitos no Microfone (Reverb, Equalizador, Compressor & Gate)
+          </span>
+          <span className="font-mono text-[11px] text-slate-400">
+            Reverb {Math.round(settings.micReverbWet * 100)}% • Comp {settings.micCompressorEnabled ? 'ON' : 'OFF'}
+          </span>
+        </summary>
+
+        <div className="mt-3 space-y-3 border-t border-slate-800/80 pt-3">
+          {/* Presets rapidos */}
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="text-slate-400">Presets:</span>
+            <button
+              type="button"
+              onClick={() =>
+                onChangeSettings({
+                  micReverbWet: 0,
+                  micEqLow: 0,
+                  micEqMid: 0,
+                  micEqHigh: 0,
+                  micCompressorEnabled: false,
+                })
+              }
+              className="rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-slate-300 hover:bg-slate-800"
+            >
+              Limpo
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onChangeSettings({
+                  micReverbWet: 0.28,
+                  micEqLow: -1,
+                  micEqMid: 2,
+                  micEqHigh: 3,
+                  micCompressorEnabled: true,
+                })
+              }
+              className="rounded-lg border border-fuchsia-500/40 bg-fuchsia-500/15 px-2 py-1 text-fuchsia-200 hover:bg-fuchsia-500/25"
+            >
+              Palco / Show
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                onChangeSettings({
+                  micReverbWet: 0.14,
+                  micEqLow: 3,
+                  micEqMid: 1,
+                  micEqHigh: 2,
+                  micCompressorEnabled: true,
+                })
+              }
+              className="rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-2 py-1 text-cyan-200 hover:bg-cyan-500/25"
+            >
+              Estúdio Quente
+            </button>
+            <label className="ml-auto inline-flex items-center gap-1.5 text-slate-300">
+              <input
+                type="checkbox"
+                checked={settings.micCompressorEnabled}
+                onChange={(e) => onChangeSettings({ micCompressorEnabled: e.target.checked })}
+                className="accent-fuchsia-500"
+              />
+              <span>Compressor</span>
+            </label>
+            <label className="inline-flex items-center gap-1.5 text-slate-300">
+              <input
+                type="checkbox"
+                checked={settings.reactionsSoundEnabled}
+                onChange={(e) => onChangeSettings({ reactionsSoundEnabled: e.target.checked })}
+                className="accent-amber-500"
+              />
+              <span>Sons de Reações</span>
+            </label>
+          </div>
+
+          <div className="grid gap-3 text-[11px] sm:grid-cols-2 lg:grid-cols-5">
+            <div>
+              <div className="mb-1 flex justify-between">
+                <span className="text-slate-400">Reverb Palco</span>
+                <span className="font-mono text-fuchsia-300">{Math.round(settings.micReverbWet * 100)}%</span>
+              </div>
+              <input
+                type="range"
+                aria-label="Nível de reverb do microfone"
+                min={0}
+                max={65}
+                value={Math.round(settings.micReverbWet * 100)}
+                onChange={(e) => onChangeSettings({ micReverbWet: Number(e.target.value) / 100 })}
+                className="w-full accent-fuchsia-500"
+              />
+            </div>
+
+            <div>
+              <div className="mb-1 flex justify-between">
+                <span className="text-slate-400">EQ Grave</span>
+                <span className="font-mono text-slate-300">{settings.micEqLow} dB</span>
+              </div>
+              <input
+                type="range"
+                aria-label="Equalizador grave do microfone"
+                min={-12}
+                max={12}
+                value={settings.micEqLow}
+                onChange={(e) => onChangeSettings({ micEqLow: Number(e.target.value) })}
+                className="w-full accent-cyan-500"
+              />
+            </div>
+
+            <div>
+              <div className="mb-1 flex justify-between">
+                <span className="text-slate-400">EQ Médio</span>
+                <span className="font-mono text-slate-300">{settings.micEqMid} dB</span>
+              </div>
+              <input
+                type="range"
+                aria-label="Equalizador médio do microfone"
+                min={-12}
+                max={12}
+                value={settings.micEqMid}
+                onChange={(e) => onChangeSettings({ micEqMid: Number(e.target.value) })}
+                className="w-full accent-cyan-500"
+              />
+            </div>
+
+            <div>
+              <div className="mb-1 flex justify-between">
+                <span className="text-slate-400">EQ Agudo</span>
+                <span className="font-mono text-slate-300">{settings.micEqHigh} dB</span>
+              </div>
+              <input
+                type="range"
+                aria-label="Equalizador agudo do microfone"
+                min={-12}
+                max={12}
+                value={settings.micEqHigh}
+                onChange={(e) => onChangeSettings({ micEqHigh: Number(e.target.value) })}
+                className="w-full accent-cyan-500"
+              />
+            </div>
+
+            <div>
+              <div className="mb-1 flex justify-between">
+                <span className="text-slate-400">Gate Ruído</span>
+                <span className="font-mono text-emerald-300">
+                  {Math.round(settings.micNoiseGateThreshold * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                aria-label="Limiar do gate de ruído"
+                min={2}
+                max={25}
+                value={Math.round(settings.micNoiseGateThreshold * 100)}
+                onChange={(e) =>
+                  onChangeSettings({ micNoiseGateThreshold: Number(e.target.value) / 100 })
+                }
+                className="w-full accent-emerald-500"
+              />
+            </div>
+          </div>
+        </div>
+      </details>
     </section>
   );
 }

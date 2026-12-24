@@ -1,11 +1,17 @@
 import React from 'react';
 import { HostApp } from './pages/HostApp';
 import { MobileApp } from './pages/MobileApp';
+import { TvStageApp } from './pages/TvStageApp';
 
 export function App() {
-  const isMobileRoute =
-    window.location.pathname.startsWith('/mobile') ||
-    new URLSearchParams(window.location.search).get('mode') === 'mobile';
+  const path = window.location.pathname;
+  const mode = new URLSearchParams(window.location.search).get('mode');
 
-  return isMobileRoute ? <MobileApp /> : <HostApp />;
+  if (path.startsWith('/mobile') || mode === 'mobile') {
+    return <MobileApp />;
+  }
+  if (path.startsWith('/tv') || mode === 'tv') {
+    return <TvStageApp />;
+  }
+  return <HostApp />;
 }

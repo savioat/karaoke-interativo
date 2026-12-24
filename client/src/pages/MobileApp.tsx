@@ -20,6 +20,7 @@ import {
   Search,
   ShieldCheck,
   SkipForward,
+  Star,
   Trash2,
   Trophy,
   UserPlus,
@@ -100,6 +101,8 @@ export function MobileApp() {
   const [noiseSuppression, setNoiseSuppression] = useState(false);
   const [rtcStatus, setRtcStatus] = useState<string>('Desconectado');
   const [adminFeedback, setAdminFeedback] = useState<string | null>(null);
+  const [myVoteStars, setMyVoteStars] = useState<number>(0);
+  const [reactionCooldown, setReactionCooldown] = useState(false);
 
   // Busca de musicas no celular + parceiro de Dueto opcional
   const [query, setQuery] = useState('');
@@ -208,6 +211,11 @@ export function MobileApp() {
     const unsubMsg = ws.onMessage(async (msg) => {
       if (msg.type === 'room:state') {
         setRoom(msg.payload);
+        return;
+      }
+
+      if (msg.type === 'audience:votes') {
+        setRoom((prev) => ({ ...prev, audienceVotes: msg.payload }));
         return;
       }
 
@@ -568,6 +576,48 @@ export function MobileApp() {
     setIsHoldingMic(false);
     void audioCtxRef.current?.resume().catch(() => {});
     navigator.vibrate?.(nextLocked ? [30, 40, 30] : 20);
+  };
+
+  // Reseta estrelas de voto quando muda a musica no palco
+  useEffect(() => {
+    setMyVoteStars(0);
+  }, [room.currentItem?.id]);
+
+  const handleSendReaction = async (
+    emoji: string,
+    label: string,
+    sound: 'applause' | 'cheer' | 'sparkle' | 'none',
+  ) => {
+    if (reactionCooldown) return;
+    setReactionCooldown(true);
+    navigator.vibrate?.(18);
+    try {
+      await api.sendReaction({
+        emoji,
+        label,
+        sound,
+        byUserName: selectedUser?.name ?? 'Plateia',
+      });
+    } catch {
+      // Ignora erro de rede transitorio
+    }
+    window.setTimeout(() => setReactionCooldown(false), 600);
+  };
+
+  const handleVoteAudience = async (stars: number) => {
+    if (!room.currentItem) return;
+    setMyVoteStars(stars);
+    navigator.vibrate?.(25);
+    const score = stars * 20;
+    try {
+      await api.sendAudienceVote({
+        queueItemId: room.currentItem.id,
+        voterKey: selectedUser?.id ?? peerIdRef.current,
+        score,
+      });
+    } catch {
+      // Ignora erro transitorio
+    }
   };
 
   const handleAdminCommand = async (action: RemoteControlAction) => {
@@ -1000,6 +1050,67 @@ export function MobileApp() {
                 </p>
               )}
             </div>
+
+            {/* Reacoes ao vivo + Nota da Plateia (Fase 3) */}
+            {room.currentItem && (
+              <div className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/80 p-3.5 text-xs">
+                <div>
+                  <p className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                    Reações ao vivo na TV
+                  </p>
+                  <div className="grid grid-cols-6 gap-1.5">
+                    {[
+                      { emoji: '👏', label: 'Aplausos', sound: 'applause' as const },
+                      { emoji: '🔥', label: 'Show', sound: 'cheer' as const },
+                      { emoji: '🎉', label: 'Festa', sound: 'sparkle' as const },
+                      { emoji: '❤️', label: 'Amei', sound: 'sparkle' as const },
+                      { emoji: '🎤', label: 'Mandou bem', sound: 'cheer' as const },
+                      { emoji: '😂', label: 'Hilário', sound: 'none' as const },
+                    ].map((r) => (
+                      <button
+                        key={r.emoji}
+                        type="button"
+                        disabled={reactionCooldown}
+                        aria-label={`Enviar reação ${r.label}`}
+                        onClick={() => void handleSendReaction(r.emoji, r.label, r.sound)}
+                        className="flex h-10 items-center justify-center rounded-xl border border-slate-700 bg-slate-950 text-lg transition active:scale-90 hover:border-fuchsia-500/60"
+                      >
+                        {r.emoji}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="border-t border-slate-800 pt-2.5">
+                  <div className="mb-1.5 flex items-center justify-between text-[11px]">
+                    <span className="font-semibold text-amber-300">Nota da Plateia</span>
+                    <span className="text-slate-400">
+                      {room.audienceVotes && room.audienceVotes.voteCount > 0
+                        ? `Média ${room.audienceVotes.avgScore} (${room.audienceVotes.voteCount} voto(s))`
+                        : 'Vote na apresentação!'}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-1">
+                    {[1, 2, 3, 4, 5].map((stars) => (
+                      <button
+                        key={stars}
+                        type="button"
+                        aria-label={`Dar ${stars} estrela(s)`}
+                        onClick={() => void handleVoteAudience(stars)}
+                        className={`flex flex-1 items-center justify-center gap-0.5 rounded-xl border py-1.5 text-xs font-bold transition active:scale-95 ${
+                          myVoteStars >= stars
+                            ? 'border-amber-400 bg-amber-500/25 text-amber-200'
+                            : 'border-slate-800 bg-slate-950 text-slate-400'
+                        }`}
+                      >
+                        <Star className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                        {stars}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Area principal do Microfone estilo WhatsApp */}
             <div className="flex flex-col items-center rounded-3xl border border-slate-800 bg-slate-900/80 p-6 text-center">

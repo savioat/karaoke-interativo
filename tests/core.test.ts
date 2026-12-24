@@ -450,6 +450,95 @@ describe('Integração HTTP do servidor', () => {
       );
       expect(duetCombined.total).toBeGreaterThanOrEqual(85);
       expect(duetCombined.activeFrames).toBe(115);
+
+      // Fase 3: Favoritos com tom salvo + aplicacao automatica ao adicionar na fila
+      const favRes = await fetch(`${base}/api/users/${user.id}/favorites`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          videoId: 'favvid12345',
+          title: 'Aquarela',
+          artist: 'Toquinho',
+          preferredPitch: -2,
+          preferredTempo: 0.9,
+        }),
+      });
+      expect(favRes.status).toBe(201);
+
+      const favQueueRes = await fetch(`${base}/api/queue`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          videoId: 'favvid12345',
+          title: 'Aquarela',
+          artist: 'Toquinho',
+          userId: user.id,
+        }),
+      });
+      const favQueued = (await favQueueRes.json()) as {
+        item: { pitchSemitones: number; tempoRate: number };
+      };
+      expect(favQueued.item.pitchSemitones).toBe(-2);
+      expect(favQueued.item.tempoRate).toBe(0.9);
+
+      // Fase 3: Reacoes ao vivo + Nota da Plateia
+      const reactRes = await fetch(`${base}/api/stage/reaction`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ emoji: '🔥', label: 'Show', sound: 'cheer', byUserName: 'Marina' }),
+      });
+      expect(reactRes.status).toBe(201);
+
+      const vote1 = await fetch(`${base}/api/audience/vote`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ queueItemId: duetQueued.item.id, voterKey: 'v1', score: 100 }),
+      });
+      expect(vote1.status).toBe(201);
+      const vote2 = await fetch(`${base}/api/audience/vote`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ queueItemId: duetQueued.item.id, voterKey: 'v2', score: 80 }),
+      });
+      const voteSummary = (await vote2.json()) as { voteCount: number; avgScore: number };
+      expect(voteSummary.voteCount).toBe(2);
+      expect(voteSummary.avgScore).toBe(90);
+
+      // Fase 3: Gravacao local + Medalhas/Estatisticas + Status IA Vocal
+      const recRes = await fetch(`${base}/api/recordings`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId: user.id,
+          videoId: 'testvid1234',
+          songTitle: 'Evidências',
+          songArtist: 'Chitãozinho & Xororó',
+          scoreTotal: 88.5,
+          durationSec: 12.4,
+          audioBase64: `data:audio/webm;base64,${Buffer.from('fake-webm-audio-data-for-test').toString('base64')}`,
+          mimeType: 'audio/webm',
+        }),
+      });
+      expect(recRes.status).toBe(201);
+      const createdRec = (await recRes.json()) as { id: string };
+
+      const statsRes = await fetch(`${base}/api/users/${user.id}/stats`);
+      expect(statsRes.status).toBe(200);
+      const stats = (await statsRes.json()) as {
+        badges: Array<{ id: string; unlocked: boolean }>;
+        favorites: unknown[];
+        recordings: unknown[];
+      };
+      expect(stats.badges.find((b) => b.id === 'first-song')?.unlocked).toBe(true);
+      expect(stats.badges.find((b) => b.id === 'collector')?.unlocked).toBe(true);
+      expect(stats.favorites.length).toBe(1);
+      expect(stats.recordings.length).toBe(1);
+
+      const delRecRes = await fetch(`${base}/api/recordings/${createdRec.id}`, { method: 'DELETE' });
+      expect(delRecRes.status).toBe(204);
+
+      const vrRes = await fetch(`${base}/api/songs/testvid1234/vocal-removal`);
+      expect(vrRes.status).toBe(200);
     } finally {
       await srv.close();
     }

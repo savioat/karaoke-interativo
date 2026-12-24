@@ -113,6 +113,16 @@ export function detectPitchYin(
   };
 }
 
+const NOTE_LABELS = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+
+export function midiToNoteInfo(midiNote: number): { noteName: string; centsOff: number } {
+  const nearest = Math.round(midiNote);
+  const centsOff = Math.round((midiNote - nearest) * 100);
+  const name = NOTE_LABELS[((nearest % 12) + 12) % 12];
+  const octave = Math.floor(nearest / 12) - 1;
+  return { noteName: `${name}${octave}`, centsOff };
+}
+
 /**
  * Distancia minima em cents entre uma nota MIDI continua e a escala musical alvo (independente de oitava).
  */
@@ -175,6 +185,8 @@ export class VocalScoringSession {
     isVoiced: boolean;
     rms: number;
     midiNote: number | null;
+    noteName: string | null;
+    centsOff: number;
     inTuneScore: number;
     liveScore: number;
   } {
@@ -235,10 +247,14 @@ export class VocalScoringSession {
       this.lastVoicedAtSec = alignedTimeSec;
     }
 
+    const noteInfo = isVoiced && pitch.midiNote !== null ? midiToNoteInfo(pitch.midiNote) : null;
+
     return {
       isVoiced,
       rms: pitch.rms,
       midiNote: pitch.midiNote,
+      noteName: noteInfo?.noteName ?? null,
+      centsOff: noteInfo?.centsOff ?? 0,
       inTuneScore: Math.round(inTuneScore),
       liveScore: this.finalize().total,
     };

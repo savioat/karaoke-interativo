@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Download,
   HardDrive,
+  Heart,
   History,
   PlusCircle,
   Search,
@@ -16,6 +17,7 @@ import type {
   CatalogSong,
   OfflineCacheStatus,
   SongRecommendation,
+  UserFavorite,
   UserProfile,
   YouTubeSearchResult,
 } from '../../../shared/types';
@@ -57,7 +59,8 @@ export function SongSearchPanel({
   const [offlineStatus, setOfflineStatus] = useState<OfflineCacheStatus | null>(null);
   const [cachingId, setCachingId] = useState<string | null>(null);
   const [recommendations, setRecommendations] = useState<SongRecommendation[]>([]);
-  const [activeTab, setActiveTab] = useState<'search' | 'catalog' | 'recommendations'>('search');
+  const [favorites, setFavorites] = useState<UserFavorite[]>([]);
+  const [activeTab, setActiveTab] = useState<'search' | 'catalog' | 'favorites' | 'recommendations'>('search');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [addingId, setAddingId] = useState<string | null>(null);
@@ -75,7 +78,32 @@ export function SongSearchPanel({
 
   useEffect(() => {
     void api.getRecommendations(selectedUser?.id).then(setRecommendations).catch(() => {});
+    if (selectedUser?.id) {
+      void api.listFavorites(selectedUser.id).then(setFavorites).catch(() => {});
+    } else {
+      setFavorites([]);
+    }
   }, [selectedUser?.id]);
+
+  const toggleFavorite = async (song: {
+    videoId: string;
+    title: string;
+    artist: string;
+    thumbnailUrl?: string;
+  }) => {
+    if (!selectedUser) {
+      setError('Selecione um perfil para salvar favoritos.');
+      return;
+    }
+    const exists = favorites.some((f) => f.videoId === song.videoId);
+    if (exists) {
+      await api.removeFavorite(selectedUser.id, song.videoId);
+    } else {
+      await api.saveFavorite(selectedUser.id, song);
+    }
+    const updated = await api.listFavorites(selectedUser.id);
+    setFavorites(updated);
+  };
 
   const runSearch = async (searchText: string) => {
     const trimmed = searchText.trim();
@@ -218,6 +246,16 @@ export function SongSearchPanel({
           >
             <History className="h-3.5 w-3.5" aria-hidden="true" />
             Histórico ({catalogSongs.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('favorites')}
+            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-medium transition ${
+              activeTab === 'favorites' ? 'bg-rose-600 text-white' : 'text-slate-400 hover:text-white'
+            }`}
+          >
+            <Heart className="h-3.5 w-3.5" aria-hidden="true" />
+            Favoritos ({favorites.length})
           </button>
           <button
             type="button"
@@ -367,15 +405,30 @@ export function SongSearchPanel({
                     {item.artist} • {item.channel} • {formatDuration(item.durationSec)}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  disabled={addingId === item.videoId}
-                  onClick={() => enqueueSong(item)}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-fuchsia-600 px-3 py-2 text-xs font-semibold text-white hover:bg-fuchsia-500 disabled:opacity-50"
-                >
-                  <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" />
-                  {addingId === item.videoId ? '...' : 'Fila'}
-                </button>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    title="Salvar nos favoritos do perfil"
+                    aria-label={`Favoritar ${item.title}`}
+                    onClick={() => void toggleFavorite(item)}
+                    className={`rounded-xl border p-2 transition ${
+                      favorites.some((f) => f.videoId === item.videoId)
+                        ? 'border-rose-500/60 bg-rose-500/20 text-rose-300'
+                        : 'border-slate-700 text-slate-400 hover:text-rose-300'
+                    }`}
+                  >
+                    <Heart className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={addingId === item.videoId}
+                    onClick={() => enqueueSong(item)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-fuchsia-600 px-3 py-2 text-xs font-semibold text-white hover:bg-fuchsia-500 disabled:opacity-50"
+                  >
+                    <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                    {addingId === item.videoId ? '...' : 'Fila'}
+                  </button>
+                </div>
               </div>
 
               {/* Sugestao automatica quando ja existe outra versao no historico */}
@@ -495,7 +548,61 @@ export function SongSearchPanel({
         </div>
       )}
 
-      {/* ABA 3: SUGESTOES BASEADAS NO HISTORICO */}
+      {/* ABA 3: FAVORITOS DO PERFIL COM TOM SALVO */}
+      {activeTab === 'favorites' && (
+        <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
+          {!selectedUser ? (
+            <p className="py-6 text-center text-xs text-slate-400">
+              Selecione um perfil para ver suas músicas favoritas.
+            </p>
+          ) : favorites.length === 0 ? (
+            <p className="py-6 text-center text-xs text-slate-400">
+              Nenhum favorito salvo para {selectedUser.name}. Clique no coração nas buscas ou no palco para salvar música e tom preferido.
+            </p>
+          ) : (
+            favorites.map((fav) => (
+              <div
+                key={fav.id}
+                className="flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-950/70 p-2.5"
+              >
+                <img
+                  src={fav.thumbnailUrl}
+                  alt=""
+                  className="h-12 w-20 shrink-0 rounded-lg object-cover bg-slate-800"
+                />
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-semibold text-white">{fav.title}</p>
+                  <p className="truncate text-xs text-slate-400">
+                    {fav.artist} • Tom salvo:{' '}
+                    <strong className="text-fuchsia-300">
+                      {fav.preferredPitch > 0 ? `+${fav.preferredPitch}` : fav.preferredPitch} st
+                    </strong>{' '}
+                    • {Math.round(fav.preferredTempo * 100)}%
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void toggleFavorite(fav)}
+                  aria-label={`Remover ${fav.title} dos favoritos`}
+                  className="rounded-xl border border-rose-500/40 p-1.5 text-rose-300 hover:bg-rose-500/20"
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => enqueueSong(fav)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-500"
+                >
+                  <PlusCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                  Cantar
+                </button>
+              </div>
+            ))
+          )}
+        </div>
+      )}
+
+      {/* ABA 4: SUGESTOES BASEADAS NO HISTORICO */}
       {activeTab === 'recommendations' && (
         <div className="max-h-96 space-y-2 overflow-y-auto pr-1">
           {recommendations.map((rec, idx) => (

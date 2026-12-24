@@ -4,16 +4,24 @@ import {
   ArrowUp,
   ArrowUpToLine,
   CheckCircle2,
+  Circle,
+  Dices,
+  FastForward,
+  Heart,
   Maximize2,
   Mic,
+  Monitor,
   Pause,
   Play,
   QrCode,
   SkipForward,
   Smartphone,
   Sparkles,
+  Square,
+  Star,
   Trash2,
   Trophy,
+  Wand2,
   Wifi,
   WifiOff,
 } from 'lucide-react';
@@ -23,7 +31,9 @@ import type {
   QueueItem,
   RoomStateSnapshot,
   ServerNetworkInfo,
+  StageReactionEvent,
   UserProfile,
+  VocalRemovalStatus,
 } from '../../../shared/types';
 import {
   DEFAULT_MIXER_SETTINGS,
@@ -38,6 +48,10 @@ import { SongSearchPanel } from '../components/SongSearchPanel';
 import { MixerAndSyncPanel } from '../components/MixerAndSyncPanel';
 import { ChampionshipPanel } from '../components/ChampionshipPanel';
 import { ModalDialog } from '../components/ModalDialog';
+import { PitchVisualizer } from '../components/PitchVisualizer';
+import { ReactionOverlay } from '../components/ReactionOverlay';
+import { ProfileStatsModal } from '../components/ProfileStatsModal';
+import { RouletteModal } from '../components/RouletteModal';
 
 const EMPTY_METERS: LiveMeters = {
   musicLevel: 0,
@@ -46,11 +60,35 @@ const EMPTY_METERS: LiveMeters = {
   autoDuckingActive: false,
   audioSuspended: false,
   fillerMusicPlaying: false,
+  isRecording: false,
   isVoiced: false,
   liveScore: 0,
   liveScore2: null,
   inTuneScore: 0,
+  pitchFeedback: { noteName: null, centsOff: 0, inTuneScore: 0, isVoiced: false },
 };
+
+function detectIntroEndSec(song: CatalogSong | null): number {
+  const analysis = song?.analysis;
+  if (!analysis || !analysis.energyProfile.length) return 15;
+  const threshold = Math.max(0.25, analysis.activeThreshold);
+  for (let i = 0; i < analysis.energyProfile.length; i++) {
+    if (analysis.energyProfile[i] >= threshold) {
+      const sec = Math.max(0, i * analysis.windowSec - 1);
+      return sec > 3 ? sec : 12;
+    }
+  }
+  return 15;
+}
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(String(reader.result || ''));
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
 
 export function HostApp() {
   const [info, setInfo] = useState<ServerNetworkInfo | null>(null);
@@ -68,6 +106,13 @@ export function HostApp() {
 
   const [wsConnected, setWsConnected] = useState(false);
   const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [rouletteOpen, setRouletteOpen] = useState(false);
+  const [statsUserId, setStatsUserId] = useState<string | null>(null);
+  const [catalogList, setCatalogList] = useState<CatalogSong[]>([]);
+  const [reactions, setReactions] = useState<StageReactionEvent[]>([]);
+  const [includeAudienceScore, setIncludeAudienceScore] = useState(true);
+  const [vocalRemoval, setVocalRemoval] = useState<VocalRemovalStatus | null>(null);
+  const [useInstrumentalTrack, setUseInstrumentalTrack] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
   // Estado do player e audio
@@ -102,6 +147,8 @@ export function HostApp() {
     duetUserName?: string | null;
     songTitle: string;
     result: DuetScoreResult;
+    audienceAvg?: number | null;
+    audienceVotes?: number;
   } | null>(null);
 
   const [pendingChampionshipMatch, setPendingChampionshipMatch] = useState<{
@@ -118,14 +165,16 @@ export function HostApp() {
   }, []);
 
   const refreshData = useCallback(async () => {
-    const [fetchedUsers, fetchedRoom, fetchedInfo] = await Promise.all([
+    const [fetchedUsers, fetchedRoom, fetchedInfo, fetchedCatalog] = await Promise.all([
       api.listUsers(),
       api.getRoomState(),
       api.getInfo(),
+      api.listCatalog().catch(() => []),
     ]);
     setUsers(fetchedUsers);
     setRoom(fetchedRoom);
     setInfo(fetchedInfo);
+    setCatalogList(fetchedCatalog);
     setSelectedUserId((prev) => prev ?? fetchedUsers[0]?.id ?? null);
   }, []);
 
@@ -160,6 +209,20 @@ export function HostApp() {
     const unsubMsg = ws.onMessage(async (msg) => {
       if (msg.type === 'room:state') {
         setRoom(msg.payload);
+        return;
+      }
+
+      if (msg.type === 'audience:votes') {
+        setRoom((prev) => ({ ...prev, audienceVotes: msg.payload }));
+        return;
+      }
+
+      if (msg.type === 'stage:reaction') {
+        setReactions((prev) => [...prev.slice(-10), msg.payload]);
+        engine.playReactionSound(msg.payload.sound ?? 'none');
+        window.setTimeout(() => {
+          setReactions((prev) => prev.filter((r) => r.id !== msg.payload.id));
+        }, 3200);
         return;
       }
 
@@ -268,6 +331,8 @@ export function HostApp() {
   const currentVideoId = room.currentItem?.videoId ?? null;
 
   useEffect(() => {
+    setUseInstrumentalTrack(false);
+    setVocalRemoval(null);
     if (!room.currentItem || !currentVideoId) {
       setPreparedSong(null);
       setMediaError(null);
@@ -292,6 +357,9 @@ export function HostApp() {
           videoId: currentVideoId,
           mediaUrl: res.mediaUrl,
           song: res.song,
+        });
+        void api.getVocalRemovalStatus(currentVideoId).then((st) => {
+          if (!cancelled) setVocalRemoval(st);
         });
         audioEngineRef.current?.setSongAnalysis(res.song?.analysis ?? null);
         setMixerSettings((prev) => {
@@ -323,6 +391,49 @@ export function HostApp() {
     audioEngineRef.current?.setStagePlaying(isPlaying);
   }, [isPlaying]);
 
+  // Sincroniza barra de afinacao e tempo do video para a janela TV (/tv)
+  useEffect(() => {
+    if (!isPlaying) return;
+    const syncTimer = window.setInterval(() => {
+      const video = videoRef.current;
+      const activeUrl =
+        useInstrumentalTrack && vocalRemoval?.instrumentalUrl
+          ? vocalRemoval.instrumentalUrl
+          : preparedSong?.mediaUrl ?? null;
+      wsClientRef.current?.send({
+        type: 'playback:sync',
+        payload: {
+          isPlaying: Boolean(video && !video.paused && !video.ended),
+          currentTimeSec: video?.currentTime ?? 0,
+          durationSec: video?.duration || 0,
+          videoId: room.currentItem?.videoId ?? null,
+          mediaUrl: activeUrl,
+          tempoRate: mixerSettings.tempoRate,
+        },
+      });
+    }, 1200);
+    return () => window.clearInterval(syncTimer);
+  }, [
+    isPlaying,
+    mixerSettings.tempoRate,
+    preparedSong?.mediaUrl,
+    room.currentItem?.videoId,
+    useInstrumentalTrack,
+    vocalRemoval?.instrumentalUrl,
+  ]);
+
+  useEffect(() => {
+    if (!isPlaying) return;
+    wsClientRef.current?.send({
+      type: 'tv:pitch',
+      payload: {
+        liveScore: meters.liveScore,
+        liveScore2: meters.liveScore2,
+        pitch: meters.pitchFeedback,
+      },
+    });
+  }, [isPlaying, meters.liveScore, meters.liveScore2, meters.pitchFeedback]);
+
   const handleMixerChange = (patch: Partial<MixerSettings>) => {
     setMixerSettings((prev) => {
       const next = { ...prev, ...patch };
@@ -350,18 +461,33 @@ export function HostApp() {
     }
   };
 
-  const syncPlaybackToServer = useCallback((playing: boolean) => {
-    const video = videoRef.current;
-    wsClientRef.current?.send({
-      type: 'playback:sync',
-      payload: {
-        isPlaying: playing,
-        currentTimeSec: video?.currentTime ?? 0,
-        durationSec: video?.duration || 0,
-        videoId: room.currentItem?.videoId ?? null,
-      },
-    });
-  }, [room.currentItem?.videoId]);
+  const syncPlaybackToServer = useCallback(
+    (playing: boolean) => {
+      const video = videoRef.current;
+      const activeUrl =
+        useInstrumentalTrack && vocalRemoval?.instrumentalUrl
+          ? vocalRemoval.instrumentalUrl
+          : preparedSong?.mediaUrl ?? null;
+      wsClientRef.current?.send({
+        type: 'playback:sync',
+        payload: {
+          isPlaying: playing,
+          currentTimeSec: video?.currentTime ?? 0,
+          durationSec: video?.duration || 0,
+          videoId: room.currentItem?.videoId ?? null,
+          mediaUrl: activeUrl,
+          tempoRate: mixerSettings.tempoRate,
+        },
+      });
+    },
+    [
+      mixerSettings.tempoRate,
+      preparedSong?.mediaUrl,
+      room.currentItem?.videoId,
+      useInstrumentalTrack,
+      vocalRemoval?.instrumentalUrl,
+    ],
+  );
 
   const handlePlay = async () => {
     const video = videoRef.current;
@@ -434,9 +560,40 @@ export function HostApp() {
     engine.setStagePlaying(false);
 
     const duetResult = engine.finishDuetScoring();
+    const capturedRecording = await engine.stopRecording();
+
     if (duetResult) {
+      // Combina Nota da Plateia (25%) com Nota Tecnica (75%) quando ativado e houver votos
+      const votes = room.audienceVotes;
+      const hasVotes =
+        includeAudienceScore && votes && votes.queueItemId === targetItem.id && votes.voteCount > 0;
+      const blendScore = (tech: typeof duetResult.combined) => {
+        if (!hasVotes || !votes) return tech;
+        const blendedTotal = Math.round((tech.total * 0.75 + votes.avgScore * 0.25) * 10) / 10;
+        const grade: typeof tech.grade =
+          blendedTotal >= 90
+            ? 'S'
+            : blendedTotal >= 80
+              ? 'A'
+              : blendedTotal >= 68
+                ? 'B'
+                : blendedTotal >= 52
+                  ? 'C'
+                  : 'D';
+        return { ...tech, total: blendedTotal, grade };
+      };
+
+      const finalCombined = blendScore(duetResult.combined);
+      const finalSinger1 = blendScore(duetResult.singer1);
+      const finalSinger2 = duetResult.singer2 ? blendScore(duetResult.singer2) : null;
+      const finalResult: DuetScoreResult = {
+        isDuet: duetResult.isDuet,
+        combined: finalCombined,
+        singer1: finalSinger1,
+        singer2: finalSinger2,
+      };
+
       try {
-        // Registra a nota do cantor principal
         await api.recordPerformance({
           userId: targetItem.userId,
           videoId: targetItem.videoId,
@@ -444,13 +601,12 @@ export function HostApp() {
           songArtist: targetItem.artist,
           pitchSemitones: mixerSettings.pitchSemitones,
           micSource: engine.getActiveMicSource(),
-          score: duetResult.isDuet ? duetResult.singer1 : duetResult.combined,
+          score: finalResult.isDuet ? finalResult.singer1 : finalResult.combined,
           championshipId: targetItem.championshipId ?? null,
           championshipMatchId: targetItem.championshipMatchId ?? null,
         });
 
-        // Se for Dueto, registra tambem a nota do segundo cantor no ranking
-        if (duetResult.isDuet && targetItem.duetUserId && duetResult.singer2) {
+        if (finalResult.isDuet && targetItem.duetUserId && finalResult.singer2) {
           await api.recordPerformance({
             userId: targetItem.duetUserId,
             videoId: targetItem.videoId,
@@ -458,17 +614,50 @@ export function HostApp() {
             songArtist: targetItem.artist,
             pitchSemitones: mixerSettings.pitchSemitones,
             micSource: engine.getActiveMicSource(),
-            score: duetResult.singer2,
+            score: finalResult.singer2,
             championshipId: targetItem.championshipId ?? null,
             championshipMatchId: targetItem.championshipMatchId ?? null,
           });
         }
 
-        setLastScoreModal({
+        // Salva gravacao da apresentacao no perfil se o usuario gravou
+        if (capturedRecording) {
+          const base64 = await blobToBase64(capturedRecording.blob);
+          await api.uploadRecording({
+            userId: targetItem.userId,
+            videoId: targetItem.videoId,
+            songTitle: targetItem.title,
+            songArtist: targetItem.artist,
+            scoreTotal: finalResult.combined.total,
+            durationSec: capturedRecording.durationSec,
+            audioBase64: base64,
+            mimeType: capturedRecording.mimeType,
+          });
+          showToast(`🎙️ Gravação salva no perfil de ${targetItem.userName}!`);
+        }
+
+        const scorePayload = {
           userName: targetItem.userName,
           duetUserName: targetItem.duetUserName ?? null,
           songTitle: targetItem.title,
-          result: duetResult,
+          result: finalResult,
+          audienceAvg: hasVotes && votes ? votes.avgScore : null,
+          audienceVotes: hasVotes && votes ? votes.voteCount : 0,
+        };
+        setLastScoreModal(scorePayload);
+
+        // Exibe placar gigante tambem na Tela da TV (/tv)
+        wsClientRef.current?.send({
+          type: 'tv:score-modal',
+          payload: {
+            userName: targetItem.userName,
+            duetUserName: targetItem.duetUserName ?? null,
+            songTitle: targetItem.title,
+            total: finalResult.combined.total,
+            grade: finalResult.combined.grade,
+            feedback: finalResult.combined.feedback,
+            audienceAvg: hasVotes && votes ? votes.avgScore : null,
+          },
         });
       } catch (err) {
         showToast(`Erro ao salvar nota: ${(err as Error).message}`);
@@ -477,6 +666,116 @@ export function HostApp() {
 
     await api.nextInQueue();
     await refreshData();
+  };
+
+  const handleToggleRecording = async () => {
+    const engine = audioEngineRef.current;
+    const video = videoRef.current;
+    if (!engine || !video) return;
+    await engine.init(video);
+    if (engine.isRecordingActive()) {
+      const rec = await engine.stopRecording();
+      if (rec && room.currentItem) {
+        const base64 = await blobToBase64(rec.blob);
+        await api.uploadRecording({
+          userId: room.currentItem.userId,
+          videoId: room.currentItem.videoId,
+          songTitle: room.currentItem.title,
+          songArtist: room.currentItem.artist,
+          scoreTotal: meters.liveScore,
+          durationSec: rec.durationSec,
+          audioBase64: base64,
+          mimeType: rec.mimeType,
+        });
+        showToast(`🎙️ Trecho gravado salvo no perfil de ${room.currentItem.userName}!`);
+      }
+    } else {
+      const started = engine.startRecording();
+      showToast(started ? '🔴 Gravação iniciada! Será salva ao finalizar.' : 'Gravação indisponível neste navegador.');
+    }
+  };
+
+  const handleSkipIntro = () => {
+    const video = videoRef.current;
+    if (!video) return;
+    const targetSec = detectIntroEndSec(preparedSong?.song ?? null);
+    if (video.currentTime < targetSec) {
+      video.currentTime = targetSec;
+      syncPlaybackToServer(!video.paused);
+      showToast(`⏩ Introdução pulada para ${Math.round(targetSec)}s.`);
+    } else {
+      video.currentTime = Math.min(video.duration || video.currentTime + 10, video.currentTime + 10);
+      syncPlaybackToServer(!video.paused);
+    }
+  };
+
+  const handleToggleVocalRemoval = async () => {
+    if (!room.currentItem) return;
+    if (vocalRemoval?.status === 'ready') {
+      const nextUse = !useInstrumentalTrack;
+      const curTime = videoRef.current?.currentTime ?? 0;
+      const wasPlaying = Boolean(videoRef.current && !videoRef.current.paused);
+      setUseInstrumentalTrack(nextUse);
+      window.setTimeout(() => {
+        if (videoRef.current) {
+          videoRef.current.currentTime = curTime;
+          if (wasPlaying) void videoRef.current.play().catch(() => {});
+        }
+      }, 150);
+      showToast(nextUse ? '✨ Modo Instrumental IA ativado!' : 'Áudio original restaurado.');
+      return;
+    }
+
+    setVocalRemoval({ videoId: room.currentItem.videoId, status: 'processing' });
+    showToast('✨ Removendo voz do vídeo... aguarde alguns segundos.');
+    try {
+      const st = await api.generateInstrumental(room.currentItem.videoId);
+      setVocalRemoval(st);
+      if (st.status === 'ready') {
+        const curTime = videoRef.current?.currentTime ?? 0;
+        const wasPlaying = Boolean(videoRef.current && !videoRef.current.paused);
+        setUseInstrumentalTrack(true);
+        window.setTimeout(() => {
+          if (videoRef.current) {
+            videoRef.current.currentTime = curTime;
+            if (wasPlaying) void videoRef.current.play().catch(() => {});
+          }
+        }, 150);
+        showToast(
+          `✨ Faixa instrumental pronta (${st.engine === 'demucs-ai' ? 'IA Demucs' : 'FFmpeg DSP'})!`,
+        );
+      } else {
+        showToast(`Falha na remoção vocal: ${st.error || 'erro desconhecido'}`);
+      }
+    } catch (err) {
+      setVocalRemoval({
+        videoId: room.currentItem.videoId,
+        status: 'error',
+        error: (err as Error).message,
+      });
+      showToast((err as Error).message);
+    }
+  };
+
+  const handleSaveCurrentFavorite = async () => {
+    if (!room.currentItem) return;
+    try {
+      await api.saveFavorite(room.currentItem.userId, {
+        videoId: room.currentItem.videoId,
+        title: room.currentItem.title,
+        artist: room.currentItem.artist,
+        thumbnailUrl: room.currentItem.thumbnailUrl,
+        preferredPitch: mixerSettings.pitchSemitones,
+        preferredTempo: mixerSettings.tempoRate,
+      });
+      showToast(
+        `❤️ Salvo nos favoritos de ${room.currentItem.userName} (tom ${
+          mixerSettings.pitchSemitones > 0 ? `+${mixerSettings.pitchSemitones}` : mixerSettings.pitchSemitones
+        } st, ${Math.round(mixerSettings.tempoRate * 100)}%)!`,
+      );
+    } catch (err) {
+      showToast((err as Error).message);
+    }
   };
 
   const handleSkipSong = async () => {
@@ -582,6 +881,24 @@ export function HostApp() {
 
             <button
               type="button"
+              onClick={() => setRouletteOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-500/25"
+            >
+              <Dices className="h-4 w-4" aria-hidden="true" />
+              Roleta
+            </button>
+
+            <button
+              type="button"
+              onClick={() => window.open('/tv', 'karaoke-tv', 'noopener')}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-3 py-2 text-xs font-semibold text-cyan-200 hover:bg-cyan-500/25"
+            >
+              <Monitor className="h-4 w-4" aria-hidden="true" />
+              Tela TV
+            </button>
+
+            <button
+              type="button"
               onClick={() => setQrModalOpen(true)}
               className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-fuchsia-600 to-cyan-600 px-3.5 py-2 text-xs font-semibold text-white shadow-md transition hover:brightness-110"
             >
@@ -611,7 +928,11 @@ export function HostApp() {
             <div className="relative aspect-video w-full bg-black">
               <video
                 ref={videoRef}
-                src={preparedSong?.mediaUrl}
+                src={
+                  useInstrumentalTrack && vocalRemoval?.instrumentalUrl
+                    ? vocalRemoval.instrumentalUrl
+                    : preparedSong?.mediaUrl
+                }
                 crossOrigin="anonymous"
                 playsInline
                 onEnded={() => void handleFinishAndScore()}
@@ -708,6 +1029,15 @@ export function HostApp() {
                   )}
                 </div>
               )}
+              {/* Barra visual de afinacao em tempo real (Fase 3) */}
+              {room.currentItem && isPlaying && (
+                <div className="pointer-events-none absolute right-4 bottom-3 left-4 mx-auto max-w-md">
+                  <PitchVisualizer pitch={meters.pitchFeedback} compact />
+                </div>
+              )}
+
+              {/* Reacoes ao vivo da plateia flutuando */}
+              <ReactionOverlay reactions={reactions} />
             </div>
 
             {/* Barra de controles do palco */}
@@ -725,12 +1055,23 @@ export function HostApp() {
 
                 <button
                   type="button"
+                  disabled={!preparedSong || preparingMedia}
+                  onClick={handleSkipIntro}
+                  title="Avançar introdução silenciosa"
+                  className="inline-flex items-center gap-1 rounded-xl border border-slate-700 bg-slate-900 px-2.5 py-2 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-40"
+                >
+                  <FastForward className="h-3.5 w-3.5 text-cyan-400" aria-hidden="true" />
+                  Pular Intro
+                </button>
+
+                <button
+                  type="button"
                   disabled={!room.currentItem}
                   onClick={() => void handleFinishAndScore()}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-40"
                 >
                   <CheckCircle2 className="h-4 w-4" />
-                  Finalizar & Dar Nota
+                  Encerrar & Nota
                 </button>
 
                 <button
@@ -741,6 +1082,55 @@ export function HostApp() {
                 >
                   <SkipForward className="h-4 w-4" />
                   Pular
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!preparedSong || vocalRemoval?.status === 'processing'}
+                  onClick={() => void handleToggleVocalRemoval()}
+                  title="Remover voz de vídeos comuns do YouTube (IA / DSP)"
+                  className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-2 text-xs font-semibold transition disabled:opacity-40 ${
+                    useInstrumentalTrack
+                      ? 'border-fuchsia-500 bg-fuchsia-500/20 text-fuchsia-200'
+                      : 'border-slate-700 bg-slate-900 text-slate-200 hover:bg-slate-800'
+                  }`}
+                >
+                  <Wand2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  {vocalRemoval?.status === 'processing'
+                    ? 'Separando...'
+                    : useInstrumentalTrack
+                      ? 'Instrumental ON'
+                      : 'Remover Voz'}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!room.currentItem}
+                  onClick={() => void handleToggleRecording()}
+                  title="Gravar áudio da apresentação no perfil"
+                  className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-2 text-xs font-semibold transition disabled:opacity-40 ${
+                    meters.isRecording
+                      ? 'animate-pulse border-red-500 bg-red-500/25 text-red-200'
+                      : 'border-slate-700 bg-slate-900 text-slate-300 hover:bg-slate-800'
+                  }`}
+                >
+                  {meters.isRecording ? (
+                    <Square className="h-3.5 w-3.5 fill-current" aria-hidden="true" />
+                  ) : (
+                    <Circle className="h-3.5 w-3.5 fill-red-500 text-red-500" aria-hidden="true" />
+                  )}
+                  {meters.isRecording ? 'Gravando' : 'Gravar'}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!room.currentItem}
+                  onClick={() => void handleSaveCurrentFavorite()}
+                  title="Salvar música + tom atual nos favoritos do cantor"
+                  className="inline-flex items-center gap-1 rounded-xl border border-rose-500/40 bg-rose-500/10 px-2.5 py-2 text-xs font-medium text-rose-200 hover:bg-rose-500/20 disabled:opacity-40"
+                >
+                  <Heart className="h-3.5 w-3.5" aria-hidden="true" />
+                  Salvar Tom
                 </button>
 
                 {room.currentItem && users.length > 0 && (
@@ -799,6 +1189,18 @@ export function HostApp() {
                       Valendo no campeonato
                     </span>
                   )}
+                {room.audienceVotes && room.audienceVotes.voteCount > 0 && (
+                  <label className="inline-flex items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-semibold text-amber-200">
+                    <input
+                      type="checkbox"
+                      checked={includeAudienceScore}
+                      onChange={(e) => setIncludeAudienceScore(e.target.checked)}
+                      className="accent-amber-500"
+                    />
+                    <Star className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                    Plateia: {room.audienceVotes.avgScore} ({room.audienceVotes.voteCount})
+                  </label>
+                )}
               </div>
 
               <button
@@ -831,6 +1233,7 @@ export function HostApp() {
             users={users}
             selectedUserId={selectedUserId}
             onSelectUser={setSelectedUserId}
+            onOpenStats={setStatsUserId}
             onUsersChanged={refreshData}
           />
 
@@ -1051,7 +1454,10 @@ export function HostApp() {
       <ModalDialog
         open={Boolean(lastScoreModal)}
         title={lastScoreModal?.result.isDuet ? 'Resultado do Dueto' : 'Resultado da Apresentação'}
-        onClose={() => setLastScoreModal(null)}
+        onClose={() => {
+          setLastScoreModal(null);
+          wsClientRef.current?.send({ type: 'tv:score-modal', payload: null });
+        }}
       >
         {lastScoreModal && (
           <div className="space-y-4 text-center">
@@ -1071,6 +1477,13 @@ export function HostApp() {
                 Conceito {lastScoreModal.result.combined.grade}
               </span>
             </div>
+
+            {lastScoreModal.audienceAvg != null && (
+              <p className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-3 py-1 text-xs text-amber-200">
+                <Star className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                Inclui Nota da Plateia (25%): <strong>{lastScoreModal.audienceAvg}</strong> ({lastScoreModal.audienceVotes} voto(s))
+              </p>
+            )}
 
             <p className="text-sm text-slate-200">{lastScoreModal.result.combined.feedback}</p>
 
@@ -1127,7 +1540,10 @@ export function HostApp() {
 
             <button
               type="button"
-              onClick={() => setLastScoreModal(null)}
+              onClick={() => {
+                setLastScoreModal(null);
+                wsClientRef.current?.send({ type: 'tv:score-modal', payload: null });
+              }}
               className="w-full rounded-xl bg-fuchsia-600 py-2.5 text-sm font-semibold text-white hover:bg-fuchsia-500"
             >
               Continuar Festa
@@ -1135,6 +1551,57 @@ export function HostApp() {
           </div>
         )}
       </ModalDialog>
+
+      {/* Modal: Estatisticas, Medalhas, Favoritos e Gravacoes */}
+      <ProfileStatsModal
+        userId={statsUserId}
+        onClose={() => setStatsUserId(null)}
+        onPlayFavorite={(fav) => {
+          if (!statsUserId) return;
+          void api
+            .addToQueue({
+              videoId: fav.videoId,
+              title: fav.title,
+              artist: fav.artist,
+              thumbnailUrl: fav.thumbnailUrl,
+              userId: statsUserId,
+              pitchSemitones: fav.preferredPitch,
+              tempoRate: fav.preferredTempo,
+            })
+            .then(() => {
+              showToast(`❤️ "${fav.title}" adicionada com seu tom salvo!`);
+              void refreshData();
+            });
+        }}
+      />
+
+      {/* Modal: Roleta / Modo Desafio */}
+      <RouletteModal
+        open={rouletteOpen}
+        catalogSongs={catalogList}
+        selectedUser={selectedUser}
+        onClose={() => setRouletteOpen(false)}
+        onAcceptChallenge={({ song, pitchSemitones, tempoRate, challengeLabel }) => {
+          if (!selectedUser) return;
+          void api
+            .addToQueue({
+              videoId: song.videoId,
+              url: song.url,
+              title: song.title,
+              artist: song.artist,
+              thumbnailUrl: song.thumbnailUrl,
+              durationSec: song.durationSec,
+              userId: selectedUser.id,
+              pitchSemitones,
+              tempoRate,
+            })
+            .then(() => {
+              showToast(`🎲 Desafio aceito (${challengeLabel}): "${song.title}"!`);
+              setRouletteOpen(false);
+              void refreshData();
+            });
+        }}
+      />
     </div>
   );
 }

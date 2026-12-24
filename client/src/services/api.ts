@@ -1,4 +1,5 @@
 import type {
+  AudienceVoteSummary,
   CatalogSong,
   Championship,
   ChampionshipFormat,
@@ -10,7 +11,12 @@ import type {
   ScoreBreakdown,
   ServerNetworkInfo,
   SongRecommendation,
+  StageReactionEvent,
+  UserDetailedStats,
+  UserFavorite,
   UserProfile,
+  UserRecording,
+  VocalRemovalStatus,
   YouTubeSearchResult,
 } from '../../../shared/types';
 
@@ -214,4 +220,74 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ userId, action }),
     }),
+
+  // Fase 3: Favoritos, Medalhas/Estatisticas, Reacoes, Nota da Plateia, Gravacoes e Remocao Vocal IA
+  listFavorites: (userId: string) =>
+    requestJson<UserFavorite[]>(`/api/users/${encodeURIComponent(userId)}/favorites`),
+  saveFavorite: (
+    userId: string,
+    payload: {
+      videoId: string;
+      title: string;
+      artist: string;
+      thumbnailUrl?: string;
+      preferredPitch?: number;
+      preferredTempo?: number;
+    },
+  ) =>
+    requestJson<UserFavorite>(`/api/users/${encodeURIComponent(userId)}/favorites`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  removeFavorite: (userId: string, videoId: string) =>
+    requestJson<void>(
+      `/api/users/${encodeURIComponent(userId)}/favorites/${encodeURIComponent(videoId)}`,
+      { method: 'DELETE' },
+    ),
+  getUserStats: (userId: string) =>
+    requestJson<UserDetailedStats>(`/api/users/${encodeURIComponent(userId)}/stats`),
+
+  sendReaction: (payload: {
+    emoji: string;
+    label: string;
+    sound?: 'applause' | 'cheer' | 'sparkle' | 'none';
+    byUserName: string;
+  }) =>
+    requestJson<StageReactionEvent>('/api/stage/reaction', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  sendAudienceVote: (payload: { queueItemId: string; voterKey: string; score: number }) =>
+    requestJson<AudienceVoteSummary>('/api/audience/vote', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getVocalRemovalStatus: (videoId: string) =>
+    requestJson<VocalRemovalStatus>(`/api/songs/${encodeURIComponent(videoId)}/vocal-removal`),
+  generateInstrumental: (videoId: string) =>
+    requestJson<VocalRemovalStatus>(`/api/songs/${encodeURIComponent(videoId)}/vocal-removal`, {
+      method: 'POST',
+    }),
+
+  listRecordings: (userId?: string) =>
+    requestJson<UserRecording[]>(
+      `/api/recordings${userId ? `?userId=${encodeURIComponent(userId)}` : ''}`,
+    ),
+  uploadRecording: (payload: {
+    userId: string;
+    videoId: string;
+    songTitle: string;
+    songArtist: string;
+    scoreTotal: number;
+    durationSec: number;
+    audioBase64: string;
+    mimeType: string;
+  }) =>
+    requestJson<UserRecording>('/api/recordings', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteRecording: (id: string) =>
+    requestJson<void>(`/api/recordings/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 };

@@ -102,11 +102,81 @@ export interface QueueItem {
   addedAt: string;
 }
 
-export interface DuetScoreResult {
-  isDuet: boolean;
-  combined: ScoreBreakdown;
-  singer1: ScoreBreakdown;
-  singer2?: ScoreBreakdown | null;
+export interface UserFavorite {
+  id: string;
+  userId: string;
+  videoId: string;
+  title: string;
+  artist: string;
+  thumbnailUrl: string;
+  preferredPitch: number;
+  preferredTempo: number;
+  createdAt: string;
+}
+
+export interface UserBadge {
+  id: string;
+  title: string;
+  emoji: string;
+  description: string;
+  unlocked: boolean;
+}
+
+export interface UserRecording {
+  id: string;
+  userId: string;
+  userName: string;
+  videoId: string;
+  songTitle: string;
+  songArtist: string;
+  scoreTotal: number;
+  durationSec: number;
+  audioUrl: string;
+  createdAt: string;
+}
+
+export interface UserDetailedStats {
+  user: UserProfile;
+  totalSongs: number;
+  avgScore: number;
+  bestScore: number;
+  bestPitchAccuracy: number;
+  topArtists: Array<{ artist: string; count: number; avgScore: number }>;
+  scoreHistory: Array<{ songTitle: string; score: number; performedAt: string }>;
+  badges: UserBadge[];
+  favorites: UserFavorite[];
+  recordings: UserRecording[];
+}
+
+export interface AudienceVoteSummary {
+  queueItemId: string;
+  voteCount: number;
+  avgScore: number; // 0..100
+  votesByVoter: Record<string, number>;
+}
+
+export interface StageReactionEvent {
+  id: string;
+  emoji: string;
+  label: string;
+  sound?: 'applause' | 'cheer' | 'sparkle' | 'none';
+  byUserName: string;
+  createdAt: number;
+}
+
+export interface VocalRemovalStatus {
+  videoId: string;
+  status: 'none' | 'processing' | 'ready' | 'error';
+  engine?: 'demucs-ai' | 'ffmpeg-dsp';
+  instrumentalUrl?: string;
+  error?: string;
+}
+
+export interface LivePitchFeedback {
+  noteName: string | null;
+  centsOff: number;
+  inTuneScore: number;
+  isVoiced: boolean;
 }
 
 export interface ScoreBreakdown {
@@ -219,6 +289,13 @@ export interface ServerNetworkInfo {
   ffmpegReady: boolean;
 }
 
+export interface DuetScoreResult {
+  isDuet: boolean;
+  combined: ScoreBreakdown;
+  singer1: ScoreBreakdown;
+  singer2?: ScoreBreakdown | null;
+}
+
 export interface RoomStateSnapshot {
   currentItem: QueueItem | null;
   queue: QueueItem[];
@@ -227,6 +304,7 @@ export interface RoomStateSnapshot {
   connectedMics: ConnectedMobileMic[];
   ranking: RankingEntry[];
   activeChampionship: Championship | null;
+  audienceVotes?: AudienceVoteSummary | null;
 }
 
 export type RemoteControlAction =
@@ -238,14 +316,18 @@ export type RemoteControlAction =
   | 'restart';
 
 export type WsMessage =
-  | { type: 'register'; role: 'host' | 'mobile'; peerId: string; userId?: string; userName?: string }
+  | { type: 'register'; role: 'host' | 'mobile' | 'tv'; peerId: string; userId?: string; userName?: string }
   | { type: 'room:state'; payload: RoomStateSnapshot }
   | { type: 'turn:alert'; payload: { userId: string; userName: string; songTitle: string; position: number; isNow: boolean } }
   | { type: 'mobile:mic-status'; payload: { peerId: string; micActive: boolean; latencyMs?: number; userId?: string; userName?: string } }
   | { type: 'remote:command'; payload: { action: RemoteControlAction; byUserId: string; byUserName: string } }
+  | { type: 'stage:reaction'; payload: StageReactionEvent }
+  | { type: 'audience:votes'; payload: AudienceVoteSummary }
+  | { type: 'tv:pitch'; payload: { liveScore: number; liveScore2: number | null; pitch: LivePitchFeedback } }
+  | { type: 'tv:score-modal'; payload: { userName: string; duetUserName?: string | null; songTitle: string; total: number; grade: string; feedback: string; audienceAvg?: number | null } | null }
   | { type: 'rtc:offer'; from: string; to: string; sdp: unknown; userId?: string; userName?: string }
   | { type: 'rtc:answer'; from: string; to: string; sdp: unknown }
   | { type: 'rtc:ice'; from: string; to: string; candidate: unknown }
   | { type: 'rtc:ping'; from: string; sentAt: number }
   | { type: 'rtc:pong'; to: string; sentAt: number; serverTime: number }
-  | { type: 'playback:sync'; payload: { isPlaying: boolean; currentTimeSec: number; durationSec: number; videoId: string | null } };
+  | { type: 'playback:sync'; payload: { isPlaying: boolean; currentTimeSec: number; durationSec: number; videoId: string | null; mediaUrl?: string | null; tempoRate?: number } };

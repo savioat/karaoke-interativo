@@ -1,13 +1,18 @@
 import type { Server as HttpsServer } from 'node:https';
 import type { Server as HttpServer } from 'node:http';
 import { WebSocketServer, WebSocket } from 'ws';
-import type { ConnectedMobileMic, RoomStateSnapshot, WsMessage } from '../../../shared/types.js';
+import type {
+  AudienceVoteSummary,
+  ConnectedMobileMic,
+  RoomStateSnapshot,
+  WsMessage,
+} from '../../../shared/types.js';
 import type { QueueManager } from './queueManager.js';
 import type { KaraokeDatabase } from './database.js';
 
 interface ClientMeta {
   ws: WebSocket;
-  role: 'host' | 'mobile';
+  role: 'host' | 'mobile' | 'tv';
   peerId: string;
   userId: string | null;
   userName: string;
@@ -19,6 +24,7 @@ interface ClientMeta {
 export class RealtimeHub {
   private readonly wss: WebSocketServer;
   private readonly clients = new Map<string, ClientMeta>();
+  private audienceVotes: AudienceVoteSummary | null = null;
 
   constructor(
     server: HttpsServer | HttpServer,
@@ -91,6 +97,12 @@ export class RealtimeHub {
           this.queueManager.setPlaying(msg.payload.isPlaying);
           this.broadcast(msg);
           this.broadcastRoomState();
+          return;
+        }
+
+        if (msg.type === 'stage:reaction' || msg.type === 'tv:pitch' || msg.type === 'tv:score-modal') {
+          this.broadcast(msg);
+          return;
         }
       } catch {
         // Ignora mensagem invalida
@@ -145,6 +157,40 @@ export class RealtimeHub {
       }));
   }
 
+  public recordAudienceVote(queueItemId: string, voterKey: string, score: number): AudienceVoteSummary {
+    const clamped = Math.max(0, Math.min(100, Math.round(score)));
+    if (!this.audienceVotes || this.audienceVotes.queueItemId !== queueItemId) {
+      this.audienceVotes = {
+        queueItemId,
+        voteCount: 0,
+        avgScore: 0,
+        votesByVoter: {},
+      };
+    }
+    this.audienceVotes.votesByVoter[voterKey] = clamped;
+    const values = Object.values(this.audienceVotes.votesByVoter);
+    this.audienceVotes.voteCount = values.length;
+    this.audienceVotes.avgScore =
+      values.length > 0
+        ? Math.round((values.reduce((acc, v) => acc + v, 0) / values.length) * 10) / 10
+        : 0;
+
+    this.broadcast({ type: 'audience:votes', payload: this.audienceVotes });
+    return this.audienceVotes;
+  }
+
+  public clearAudienceVotes(): void {
+    this.audienceVotes = null;
+  }
+
+  public getAudienceVotes(): AudienceVoteSummary | null {
+    const cur = this.queueManager.getCurrentItem();
+    if (!cur || !this.audienceVotes || this.audienceVotes.queueItemId !== cur.id) {
+      return null;
+    }
+    return this.audienceVotes;
+  }
+
   public getRoomState(): RoomStateSnapshot {
     return {
       currentItem: this.queueManager.getCurrentItem(),
@@ -154,6 +200,7 @@ export class RealtimeHub {
       connectedMics: this.getConnectedMics(),
       ranking: this.db.getRanking(),
       activeChampionship: this.db.getActiveChampionship(),
+      audienceVotes: this.getAudienceVotes(),
     };
   }
 

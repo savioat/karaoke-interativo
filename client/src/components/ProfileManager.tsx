@@ -1,5 +1,5 @@
 import React, { useId, useState } from 'react';
-import { Phone, Plus, Shield, ShieldCheck, Trash2, UserCheck } from 'lucide-react';
+import { Award, Phone, Plus, Shield, ShieldCheck, Trash2, UserCheck } from 'lucide-react';
 import type { UserProfile } from '../../../shared/types';
 import { formatWhatsAppDisplay } from '../../../shared/normalization';
 import { api } from '../services/api';
@@ -12,6 +12,7 @@ interface ProfileManagerProps {
   users: UserProfile[];
   selectedUserId: string | null;
   onSelectUser: (userId: string) => void;
+  onOpenStats: (userId: string) => void;
   onUsersChanged: () => Promise<void>;
 }
 
@@ -19,6 +20,7 @@ export function ProfileManager({
   users,
   selectedUserId,
   onSelectUser,
+  onOpenStats,
   onUsersChanged,
 }: ProfileManagerProps) {
   const [modalOpen, setModalOpen] = useState(false);
@@ -145,6 +147,18 @@ export function ProfileManager({
                   </div>
                 </div>
                 <div className="ml-1 flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onOpenStats(u.id);
+                    }}
+                    title="Ver medalhas, estatísticas, favoritos e gravações"
+                    aria-label={`Estatísticas e medalhas de ${u.name}`}
+                    className="rounded-lg p-1 text-cyan-400 transition hover:bg-cyan-500/20"
+                  >
+                    <Award className="h-3.5 w-3.5" aria-hidden="true" />
+                  </button>
                   <button
                     type="button"
                     onClick={(e) => void handleToggleAdmin(u, e)}

@@ -1,12 +1,13 @@
 # Karaokê Interativo
 
+![Versão](https://img.shields.io/badge/vers%C3%A3o-1.2.0-fuchsia.svg)
 ![Licença MIT](https://img.shields.io/badge/licen%C3%A7a-MIT-blue.svg)
 ![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-339933.svg)
 ![Multiplataforma](https://img.shields.io/badge/SO-Linux%20%7C%20Windows%20%7C%20macOS-slate.svg)
 
 Software multiplataforma de karaokê em rede local para cantar com músicas do YouTube usando o microfone do computador ou smartphones conectados via navegador.
 
-O projeto combina mixer de áudio em tempo real com modo automático, ajuste de tom sem alterar a velocidade, calibração de atraso, sistema de notas baseado em análise acústica (DSP), catálogo de metadados compartilhável no Git e organização de mini campeonatos.
+Todas as **3 fases planejadas (MVP, Fase 2 e Fase 3)** estão implementadas: mixer automático, ajuste de tom e andamento, controle de voz guia, remoção vocal por IA/DSP, efeitos no microfone, modo dueto, tela dupla para TV, reações ao vivo, nota da plateia, barra visual de afinação, favoritos com tom salvo, roleta de desafios, gravação local de apresentações, medalhas/estatísticas, cache offline, catálogo compartilhado no Git e mini campeonatos.
 
 ---
 
@@ -16,51 +17,64 @@ O projeto combina mixer de áudio em tempo real com modo automático, ajuste de 
 - [Requisitos](#requisitos)
 - [Instalação e inicialização rápida](#instalação-e-inicialização-rápida)
 - [Guia de uso detalhado](#guia-de-uso-detalhado)
-  - [1. Perfis de usuários e permissão Admin](#1-perfis-de-usuários-e-permissão-admin)
-  - [2. Pesquisa no YouTube, histórico e sugestões](#2-pesquisa-no-youtube-histórico-e-sugestões)
+  - [1. Perfis, WhatsApp, Admin, Medalhas e Gravações](#1-perfis-whatsapp-admin-medalhas-e-gravações)
+  - [2. Pesquisa no YouTube, histórico, favoritos e Cache Offline](#2-pesquisa-no-youtube-histórico-favoritos-e-cache-offline)
   - [3. Conectar smartphones por QR Code (HTTPS local)](#3-conectar-smartphones-por-qr-code-https-local)
-  - [4. Usar o smartphone como microfone (estilo WhatsApp e Modo Canto)](#4-usar-o-smartphone-como-microfone-estilo-whatsapp-e-modo-canto)
-  - [5. Mixer de áudio, ajuste de tom, Sync e Anti-Microfonia](#5-mixer-de-áudio-ajuste-de-tom-sync-e-anti-microfonia)
-  - [6. Uso com caixa Bluetooth com microfone próprio](#6-uso-com-caixa-bluetooth-com-microfone-próprio)
-  - [7. Fila justa, troca de cantor e controle Admin](#7-fila-justa-troca-de-cantor-e-controle-admin)
-  - [8. Mini campeonatos (Pontos Corridos e Mata-Mata)](#8-mini-campeonatos-pontos-corridos-e-mata-mata)
-  - [9. Como funciona o sistema de notas](#9-como-funciona-o-sistema-de-notas)
-  - [10. Catálogo compartilhado no Git](#10-catálogo-compartilhado-no-git)
+  - [4. Smartphone: Microfone estilo WhatsApp, Reações e Nota da Plateia](#4-smartphone-microfone-estilo-whatsapp-reações-e-nota-da-plateia)
+  - [5. Mixer, Efeitos no Mic, Tom, Tempo, Voz Guia, Sync e Anti-Microfonia](#5-mixer-efeitos-no-mic-tom-tempo-voz-guia-sync-e-anti-microfonia)
+  - [6. Remoção Vocal (IA / DSP) e Pular Introdução](#6-remoção-vocal-ia--dsp-e-pular-introdução)
+  - [7. Modo Tela Dupla (TV + Painel do Anfitrião)](#7-modo-tela-dupla-tv--painel-do-anfitrião)
+  - [8. Modo Dueto (2+ microfones) e Roleta / Modo Desafio](#8-modo-dueto-2-microfones-e-roleta--modo-desafio)
+  - [9. Uso com caixa Bluetooth com microfone próprio](#9-uso-com-caixa-bluetooth-com-microfone-próprio)
+  - [10. Fila justa, troca de cantor e controle Admin](#10-fila-justa-troca-de-cantor-e-controle-admin)
+  - [11. Mini campeonatos e Sistema de Notas Confiável](#11-mini-campeonatos-e-sistema-de-notas-confiável)
 - [Arquitetura do projeto](#arquitetura-do-projeto)
 - [Comandos de desenvolvimento](#comandos-de-desenvolvimento)
 - [Solução de problemas](#solução-de-problemas)
 - [Privacidade, direitos autorais e aviso legal](#privacidade-direitos-autorais-e-aviso-legal)
-- [Roadmap](#roadmap)
+- [Roadmap entregue](#roadmap-entregue)
 - [Licença](#licença)
 
 ---
 
 ## Principais recursos
 
-- **Perfis de cantores (com WhatsApp e Admin):** Cadastro local com nome, WhatsApp validado (preparado para envio futuro de prints/áudios) e opção de permissão **Admin**.
-- **Pesquisa YouTube anônima:** Busca por nome ou link direto via `yt-dlp` sem usar conta ou cookies pessoais.
-- **Catálogo compartilhado no Git (`catalog/songs/`):** Salva a análise acústica (tom, BPM, volume LUFS e mapa de energia) em arquivos JSON pequenos. Se outra pessoa pesquisar uma versão diferente da mesma música, o sistema sugere usar a versão já testada do histórico.
-- **Microfone do computador + Smartphone na rede local:** Captação ao vivo via **WebRTC** com botão **Segurar para Cantar** (estilo WhatsApp, 0 ms para abrir), opção **Travar Ligado**, **Modo Canto** (não corta notas sustentadas) e auto-recuperação.
-- **Mixer completo com Modo Automático:** Controla volume da música, microfone do notebook e microfones de smartphones, aplica *auto-ducking* quando o cantor canta, normaliza o volume entre vídeos (LUFS) e inclui proteção **Anti-Microfonia**.
-- **Ajuste de Tom, Andamento (Tempo) e Voz Guia:** Transpõe a música de `-6` a `+6` semitons, altera a velocidade de `75%` a `125%` preservando o tom e regula a presença da voz central (Voz Guia Mid/Side) em tempo real.
-- **Modo Dueto (2+ microfones):** Permite cantar em dupla com avaliação individual e nota da dupla (usando 2 smartphones ou notebook + smartphone), registrando notas para ambos os perfis.
-- **Música ambiente entre faixas (Filler Music):** Toca som lounge suave sintetizado localmente nos intervalos entre apresentações, com fade-out automático ao iniciar uma música.
-- **Cache local (Modo Offline):** Permite pré-baixar músicas do histórico para tocar sem internet, exibe selo **Offline OK** e ativa busca offline automática se a conexão cair.
-- **Fila inteligente e controle remoto Admin:** Aplica rotação justa automaticamente e permite que Admins iniciem, pausem, reiniciem, finalizem para nota, pulem, troquem o cantor e reordenem a fila pelo computador ou smartphone.
-- **Alertas de vez e ranking no celular:** Envia alerta visual, sonoro e com vibração no smartphone quando chega a vez do cantor e exibe o ranking ao vivo.
-- **Sugestão de músicas:** Recomenda faixas com base no histórico do perfil, afinidade de artistas, ritmo e músicas populares da festa.
-- **Mini campeonatos:** Organiza torneios em **Pontos Corridos** ou **Mata-Mata** com pontuação automática para participantes do campeonato ativo.
+### Áudio, voz e vídeo
+- **Ajuste de Tom (Pitch Shift):** Transpõe de `-6` a `+6` semitons sem mudar a velocidade (via `AudioWorklet`).
+- **Ajuste de Andamento (Tempo):** Altera a velocidade de `75%` a `125%` preservando o tom original.
+- **Controle de Voz Guia (Mid/Side):** Atenua ou reforça a voz central da faixa em tempo real.
+- **Remoção Vocal (IA / DSP):** Transforma vídeos comuns do YouTube em faixas instrumentais (usa **Demucs IA** quando instalado no ambiente e fallback rápido **FFmpeg DSP** em qualquer máquina).
+- **Efeitos no Microfone:** Reverb de palco sintetizado, equalizador de 3 bandas (Grave/Médio/Agudo), compressor vocal, gate de ruído e presets (**Limpo**, **Palco / Show**, **Estúdio Quente**).
+- **Mixer Automático, Normalização LUFS e Anti-Microfonia:** *Auto-ducking* inteligente quando há voz ativa, nivelamento de volume entre vídeos e cadeia anti-microfonia no retorno do notebook.
+- **Modo Dueto (2+ microfones):** Capta e pontua dois cantores simultaneamente com nota da dupla e notas individuais.
+- **Calibração de Sync:** Ajuste de atraso da música, avanço/atraso de vídeo (`-100ms`/`+100ms`), bip de teste e compensação de latência do microfone.
+
+### Festa, TV e controle
+- **Modo Tela Dupla (`/tv`):** Exibe na TV vídeo, barra de afinação, reações, próximo cantor, QR Code e placar gigante; mantém controles no notebook (`/`).
+- **QR Code + HTTPS local automático:** Conecta smartphones na rede Wi-Fi sem configuração manual.
+- **Pular Introdução / Encerrar Cedo:** Avança trechos silenciosos iniciais com base no mapa de energia DSP ou encerra cedo já calculando a nota.
+- **Música Ambiente entre faixas (Filler Music):** Som lounge sintetizado localmente com *fade-in* nos intervalos e *fade-out* ao dar Play.
+- **Cache Local (Modo Offline):** Pré-baixa músicas para tocar sem internet, exibe selo **Offline OK** e ativa busca offline automática.
+- **Fila justa e Controle Admin:** Intercala cantores automaticamente e permite que Admins controlem o palco, troquem cantores e reordenem a fila pelo computador ou smartphone.
+
+### Engajamento, perfis e campeonatos
+- **Perfis com WhatsApp, Favoritos e Tom Salvo:** Guarda favoritos e aplica automaticamente o tom e o andamento salvos daquele cantor.
+- **Reações ao vivo e Nota da Plateia:** Convidados enviam emojis com som na tela da TV e votam de 1 a 5 estrelas (combinável na nota final: 75% técnica + 25% plateia).
+- **Barra de afinação em tempo real:** Mostra a nota cantada, o desvio em cents e a precisão ao vivo.
+- **Roleta / Modo Desafio:** Sorteia músicas aleatórias do catálogo com modificadores surpresa (tom/velocidade).
+- **Gravação de performances:** Salva o áudio da apresentação localmente no histórico do perfil com player embutido e atalho de resumo para WhatsApp.
+- **Medalhas e Estatísticas:** Exibe 8 conquistas desbloqueáveis, gráfico SVG de evolução das notas e artistas favoritos.
+- **Mini campeonatos:** Suporte a **Pontos Corridos** e **Mata-Mata** com pontuação automática.
 
 ---
 
 ## Requisitos
 
-- **Node.js 20 ou superior** (funciona em Linux, Windows e macOS).
+- **Node.js 20 ou superior** (Linux, Windows ou macOS).
 - **Navegador moderno** (Chrome, Edge, Firefox ou Safari).
-- **Conexão com a internet** para pesquisar e carregar músicas do YouTube sob demanda.
-- **Mesma rede Wi-Fi** para o computador e os smartphones (prefira Wi-Fi 5 GHz para menor latência).
-
-Não é necessário instalar `ffmpeg` nem `yt-dlp` manualmente: o projeto prepara os binários automaticamente na primeira execução.
+- **Conexão com a internet** para buscar/baixar novas músicas do YouTube (músicas salvas em cache funcionam offline).
+- **Mesma rede Wi-Fi** para o computador e smartphones (prefira Wi-Fi 5 GHz).
+- *(Opcional)* **Demucs** (`pip install demucs`) caso queira usar separação vocal neural em vez do fallback rápido FFmpeg DSP.
 
 ---
 
@@ -73,150 +87,80 @@ Não é necessário instalar `ffmpeg` nem `yt-dlp` manualmente: o projeto prepar
    ```
 
 2. Inicie com o script do seu sistema operacional:
-   - **Linux / macOS:**
-     ```bash
-     ./start.sh
-     ```
-   - **Windows:** clique duas vezes em `start.bat` ou execute no terminal:
-     ```bat
-     start.bat
-     ```
-   - **Qualquer sistema via Node.js:**
-     ```bash
-     node scripts/launch.mjs
-     ```
+   - **Linux / macOS:** `./start.sh`
+   - **Windows:** clique duas vezes em `start.bat`
+   - **Qualquer SO:** `node scripts/launch.mjs`
 
-Na primeira execução, o inicializador executa automaticamente:
-1. Instalação das dependências (`npm install`).
-2. Preparação do `ffmpeg` local e download sob demanda do `yt-dlp`.
-3. Compilação da interface e do servidor (`npm run build`).
-4. Geração de um certificado HTTPS local autoassinado para o IP da sua rede Wi-Fi.
-5. Abertura automática do navegador em `https://localhost:8443`.
+Na primeira execução, o inicializador instala dependências, prepara `ffmpeg`/`yt-dlp`, gera o certificado HTTPS local, compila o projeto e abre `https://localhost:8443`.
 
 ### Variáveis de ambiente opcionais
 
 | Variável | Padrão | Descrição |
 | --- | --- | --- |
-| `PORT` | `8443` | Porta HTTP/HTTPS usada pelo servidor local. |
-| `DISABLE_HTTPS` | `0` | Defina `1` para rodar em HTTP simples (atenção: navegadores móveis bloqueiam o microfone fora de HTTPS). |
+| `PORT` | `8443` | Porta do servidor local. |
+| `DISABLE_HTTPS` | `0` | Defina `1` para rodar em HTTP simples (observação: navegadores móveis exigem HTTPS para liberar o microfone). |
 
 ---
 
 ## Guia de uso detalhado
 
-### 1. Perfis de usuários e permissão Admin
+### 1. Perfis, WhatsApp, Admin, Medalhas e Gravações
+1. Em **Perfis de Cantores**, clique em **Novo Perfil**, informe nome e WhatsApp (DDD + número) e escolha ícone e cor.
+2. O **primeiro perfil criado nasce como Admin**. Clique no ícone de **escudo** em qualquer perfil para ativar ou remover permissão Admin.
+3. Clique no ícone de **medalha** no card de qualquer perfil para abrir **Estatísticas, Medalhas, Favoritos e Gravações**, ver o gráfico de evolução de notas, ouvir gravações salvas ou abrir o resumo da nota no WhatsApp.
 
-1. Na seção **Perfis de Cantores**, clique em **Novo Perfil**.
-2. Informe **Nome ou apelido** e **WhatsApp (DDD + número)**.
-3. Escolha um ícone e uma cor.
-4. O **primeiro perfil criado nasce automaticamente como Admin**.
-5. Para promover ou remover a permissão Admin de qualquer perfil, clique no ícone de **escudo** no card do usuário no computador.
-
----
-
-### 2. Pesquisa no YouTube, histórico e sugestões
-
-1. Selecione quem vai cantar em **Perfis de Cantores**.
-2. Em **Músicas do YouTube & Histórico**, digite o nome da música/artista ou cole um link direto do YouTube e clique em **Buscar**.
-3. Mantenha a opção **+ karaokê** marcada para priorizar versões instrumentais com letra.
-4. Se a música já existir no catálogo em outra versão, aparecerá um aviso amarelo com o botão **Usar versão do histórico**.
-5. Use as abas **Histórico** (para repetir músicas já catalogadas) e **Sugestões** (recomendações personalizadas pelo histórico do perfil).
-
----
+### 2. Pesquisa no YouTube, histórico, favoritos e Cache Offline
+1. Digite o nome da música/artista ou cole um link do YouTube e clique em **Buscar**.
+2. Se já existir outra versão catalogada da mesma música, clique em **Usar versão do histórico**.
+3. Clique no ícone de **coração** na busca ou em **Salvar Tom** na barra do palco para salvar a música junto com o tom e andamento preferidos do cantor.
+4. Na aba **Histórico**, clique em **Offline** para baixar previamente a música para o disco (selo **Offline OK**) ou marque a caixa **Offline** na busca para pesquisar apenas músicas já salvas no computador.
 
 ### 3. Conectar smartphones por QR Code (HTTPS local)
-
 1. No topo da tela do computador, clique em **Conectar Celular (QR Code)**.
-2. Confirme que o smartphone está na **mesma rede Wi-Fi** do computador.
-3. Escaneie o QR Code com a câmera do celular (ou acesse manualmente o endereço `https://<IP-LOCAL>:8443/mobile`).
-4. Na primeira vez, o navegador exibirá um aviso de certificado autoassinado. Clique em **Avançado → Prosseguir / Continuar** para liberar o HTTPS local (obrigatório para o navegador liberar o microfone).
-5. Selecione seu perfil ou crie um novo pelo botão `+` no topo da tela mobile.
+2. Escaneie o QR Code na mesma rede Wi-Fi (ou abra `https://<IP-LOCAL>:8443/mobile`).
+3. Na primeira visita, aceite o aviso de certificado local HTTPS (**Avançado → Prosseguir**) para liberar o microfone.
 
----
+### 4. Smartphone: Microfone estilo WhatsApp, Reações e Nota da Plateia
+1. Na aba **Microfone**, toque em **Conectar Microfone** para deixar o canal WebRTC pronto em *standby*.
+2. **Segure o botão para cantar** (estilo áudio do WhatsApp, abertura em 0 ms) e solte nas pausas para zerar ruído, ou toque em **Travar Ligado** para cantar sem segurar o dedo.
+3. Use o preset **Modo Canto** (mantém a supressão de ruído desligada para o celular não cortar notas longas) ou **Voz Pura (Cru)**.
+4. Quando houver música no palco, use os botões de **Reações ao vivo na TV** (`👏`, `🔥`, `🎉`, `❤️`, `🎤`, `😂`) e dê de **1 a 5 estrelas** em **Nota da Plateia**.
 
-### 4. Usar o smartphone como microfone (estilo WhatsApp e Modo Canto)
+### 5. Mixer, Efeitos no Mic, Tom, Tempo, Voz Guia, Sync e Anti-Microfonia
+- **Mixer Automático:** reduz suavemente a música (`-3,2 dB`) enquanto detecta voz ativa.
+- **Normalizar Volume:** nivela automaticamente o ganho dos vídeos do YouTube em torno de `-14 LUFS`.
+- **Som Ambiente:** liga ou desliga a música lounge gerada localmente nos intervalos entre apresentações.
+- **Ajuste de Tom (`-6` a `+6` st)**, **Andamento (`75%` a `125%`)** e **Controle de Voz Guia (`0%` a `100%`)** operam em tempo real de forma independente.
+- **Efeitos no Microfone:** expanda o painel de efeitos para escolher presets (**Limpo**, **Palco / Show**, **Estúdio Quente**) ou ajustar Reverb, EQ Grave/Médio/Agudo, Compressor, Gate de Ruído e Sons de Reações.
+- **Anti-Microfonia:** mantenha ativado ao usar o microfone do notebook. Se usar os alto-falantes internos do próprio notebook, deixe **Sair nas caixas ao vivo** desmarcado no canal **Mic Notebook** (ele pontua normalmente sem risco de microfonia).
 
-1. No smartphone, abra a aba **Microfone** e toque em **Conectar Microfone**.
-2. Aceite a permissão de microfone do navegador. A conexão WebRTC fica pronta em *standby*.
-3. Escolha como cantar:
-   - **Segurar para Cantar (estilo WhatsApp):** mantenha o dedo pressionado no botão circular enquanto canta e solte nas pausas instrumentais. A ativação ocorre em 0 ms e elimina ruído ambiente nos trechos sem voz.
-   - **Travar Ligado:** toque em **Travar Ligado** para cantar a música inteira sem segurar o botão. Toque em **Destravar** (ou no botão principal) para silenciar.
-4. Escolha o perfil de áudio na seção **Modo Canto & Lag**:
-   - **Modo Canto (padrão):** desativa a supressão de ruído do celular para evitar que Android/iOS corte notas sustentadas, mantendo o cancelamento de eco.
-   - **Voz Pura (Cru):** desativa todos os filtros do sistema operacional (indicado quando você está longe das caixas ou usando fone).
+### 6. Remoção Vocal (IA / DSP) e Pular Introdução
+- **Remover Voz:** se o vídeo escolhido no YouTube tiver voz original, clique em **Remover Voz** na barra do palco. O servidor gera uma faixa instrumental (usando Demucs IA se instalado ou fallback FFmpeg DSP em poucos segundos) e alterna o player sem perder a posição da música.
+- **Pular Intro / Encerrar & Nota:** clique em **Pular Intro** para saltar automaticamente introduções silenciosas detectadas na análise DSP, ou em **Encerrar & Nota** para encerrar finais vazios e calcular a nota imediatamente.
 
----
+### 7. Modo Tela Dupla (TV + Painel do Anfitrião)
+1. Arraste uma nova janela do navegador para a TV/segundo monitor ou clique em **Tela TV** no topo da interface do computador (abre `/tv`).
+2. Na janela da TV, clique no ícone de tela cheia no canto inferior direito.
+3. A TV exibe o vídeo sincronizado (mudo, para o som sair limpo apenas pelo mixer do notebook), a barra de afinação em tempo real, reações da plateia, próximo cantor, QR Code e placar final.
 
-### 5. Mixer de áudio, ajuste de tom, Sync e Anti-Microfonia
+### 8. Modo Dueto (2+ microfones) e Roleta / Modo Desafio
+- **Modo Dueto:** selecione um segundo cantor no seletor **Dueto** (na busca, no palco ou no smartphone). Com 2 smartphones (ou notebook + smartphone), cada cantor é avaliado em seu próprio canal, gerando **Nota da Dupla** + notas individuais no ranking.
+- **Roleta / Modo Desafio:** clique em **Roleta** no topo do computador, escolha se deseja incluir modificadores surpresa (tom/velocidade), gire e clique em **Aceitar Desafio**.
 
-No painel **Mixer de Áudio, Tom & Sync** do computador:
+### 9. Uso com caixa Bluetooth com microfone próprio
+Como o Bluetooth A2DP é unidirecional (envia áudio para a caixa, mas não traz o microfone embutido da caixa de volta ao notebook):
+1. **Captação ambiente (sem cabos):** ligue o **Mic Notebook** (ou um smartphone perto do cantor) com **Sair nas caixas ao vivo DESMARCADO** — a voz sai pela caixa Bluetooth e o microfone local capta apenas para pontuar, sem microfonia.
+2. **Saída de linha (`LINE OUT`):** conecte a saída de linha da caixa/mesa à entrada de áudio/interface USB do notebook com retorno desmarcado.
+3. **Microfone USB/Smartphone no PC (maior precisão):** a voz entra isolada no notebook antes de sair na caixa Bluetooth (ajuste o slider de **Sync** se notar atraso do Bluetooth).
 
-- **Mixer Automático:** quando ativado (`ON`), reduz suavemente o volume da música em cerca de `-3,2 dB` enquanto detecta voz no microfone, destacando o vocal sem cortes bruscos.
-- **Normalizar Volume:** aplica automaticamente o ganho calculado na análise DSP para equilibrar músicas mais altas ou mais baixas do YouTube em torno de `-14 LUFS`.
-- **Mic Notebook e Anti-Microfonia:**
-  - Clique em **Ativar** no canal **Mic Notebook** para usar o microfone embutido ou USB do computador.
-  - Mantenha **Anti-Microfonia: ON** (aplica filtro passa-alta em 140 Hz, corte em 3,1 kHz, passa-baixa em 5,8 kHz, limiter e *noise gate*).
-  - **Dica contra apitos:** se usar o microfone embutido junto às caixas do próprio notebook, mantenha **Sair nas caixas ao vivo** desmarcado no Mic Notebook — ele continua captando e pontuando normalmente sem risco de microfonia.
-- **Ajuste de Tom (Pitch Shift):** use `-1`, `+1` ou o controle deslizante (`-6` a `+6` semitons) para adaptar a música à sua voz sem alterar a velocidade. A avaliação de notas acompanha o tom escolhido automaticamente.
-- **Sync & Latência:**
-  - **Atraso áudio música (`0` a `500 ms`)** e botões **`-100ms` / `+100ms`**: alinham áudio e vídeo quando há atraso em TV HDMI ou caixa Bluetooth.
-  - **Compensação mic (nota):** compensa o atraso de rede do microfone na pontuação.
-  - **Bip de teste:** emite um pulso sonoro curto para auxiliar a calibração.
+### 10. Fila justa, troca de cantor e controle Admin
+- A fila aplica **rotação justa** automaticamente.
+- Troque quem canta no palco ou na fila a qualquer momento pelo seletor **Cantor**.
+- Admins podem **Subir**, **Descer**, **Colocar no topo**, **Remover**, **Iniciar/Pausar**, **Reiniciar**, **Dar Nota** e **Pular** pelo computador ou smartphone.
 
----
-
-### 6. Uso com caixa Bluetooth com microfone próprio
-
-O protocolo de áudio Bluetooth (A2DP) é unidirecional: ele envia a música do computador para a caixa, mas não envia o microfone acoplado à caixa de volta para o computador.
-
-Para avaliar notas usando uma caixa Bluetooth, escolha uma das três opções:
-
-1. **Captação ambiente (sem cabos — mais simples):** ligue o **Mic Notebook** (ou um smartphone próximo ao cantor) e deixe **Sair nas caixas ao vivo DESMARCADO**. A voz sai pela caixa Bluetooth e o microfone local capta o som ambiente apenas para calcular a nota, sem microfonia.
-2. **Saída de linha por cabo:** se a caixa ou mesa tiver saída `LINE OUT` / `AUX OUT`, conecte à entrada de áudio/interface USB do computador e mantenha o retorno desmarcado no mixer.
-3. **Microfone USB no computador ou smartphone (maior precisão):** a voz entra limpa no computador antes de sair pela caixa Bluetooth. Se perceber atraso do Bluetooth (~150–250 ms), ajuste o controle de **Sync**.
-
----
-
-### 7. Fila justa, troca de cantor e controle Admin
-
-- **Rotação justa automática:** se uma pessoa adicionar várias músicas seguidas, o sistema intercala os cantores automaticamente.
-- **Trocar quem vai cantar:** use o seletor **Cantor** na barra do palco (música atual) ou em qualquer item da fila.
-- **Reordenar a fila (Admin):**
-  - No computador ou no smartphone (quando logado com perfil **Admin**), use os botões de cada item da fila para **Colocar no topo**, **Subir**, **Descer** ou **Remover**.
-  - Na barra **Controle Admin do Palco** do smartphone, Admins podem **Iniciar/Pausar**, **Reiniciar**, **Dar Nota** e **Pular** a música atual.
-
----
-
-### 8. Mini campeonatos (Pontos Corridos e Mata-Mata)
-
-1. No computador, clique em **Novo Torneio** no painel **Mini Campeonato**.
-2. Defina o nome, escolha **Pontos Corridos** (todos enfrentam todos) ou **Mata-Mata** (eliminatória automática por rodadas) e marque 2 ou mais participantes.
-3. Enquanto o campeonato estiver ativo, **qualquer apresentação concluída por um participante pontua automaticamente** no próximo confronto pendente dele na tabela.
-4. Você também pode clicar em **Atribuir no palco: [Nome]** em um confronto para definir quem canta a música atual.
-5. Ao terminar a música (ou clicar em **Finalizar & Dar Nota**), a tabela do campeonato e o ranking geral atualizam em tempo real no computador e nos smartphones.
-
----
-
-### 9. Como funciona o sistema de notas
-
-Ao reproduzir uma música pela primeira vez, o servidor executa análise DSP local (`ffmpeg` + algoritmos em TypeScript) para extrair tonalidade/escala, BPM, ganho LUFS e mapa de trechos ativos.
-
-Durante a apresentação, o detector de pitch **YIN** avalia a voz em tempo real em 4 critérios transparentes (nota final de `0` a `100` e conceito `S`, `A`, `B`, `C` ou `D`):
-
-| Critério | Peso | O que avalia |
-| --- | --- | --- |
-| **Afinação na Escala** | 40% | Proximidade das notas cantadas em relação à tonalidade da música (já ajustada pelo Pitch Shift e independente de oitava). |
-| **Estabilidade Vocal** | 25% | Firmeza ao sustentar notas sem oscilações erráticas (tolera vibrato natural). |
-| **Sincronia & Presença** | 20% | Presença de voz alinhada às janelas ativas da música (com compensação de latência). |
-| **Dinâmica & Controle** | 15% | Consistência de volume sem saturação (*clipping*). |
-
----
-
-### 10. Catálogo compartilhado no Git
-
-- Cada música analisada gera um arquivo pequeno em `catalog/songs/<videoId>.json` (tipicamente 5 a 8 KB).
-- Esses arquivos guardam apenas metadados públicos (ID/link, título, artista, duração) e métricas matemáticas DSP.
-- Você pode fazer `git add catalog/songs/` e `git commit` para compartilhar as músicas já calibradas com outros computadores ou amigos que clonarem o projeto.
+### 11. Mini campeonatos e Sistema de Notas Confiável
+- Crie torneios de **Pontos Corridos** ou **Mata-Mata** em **Mini Campeonato**. Enquanto houver campeonato ativo, toda apresentação concluída por um participante pontua automaticamente na tabela.
+- O detector de pitch **YIN** avalia: **Afinação na Escala (40%)**, **Estabilidade Vocal (25%)**, **Sincronia & Presença (20%)** e **Dinâmica & Controle (15%)**. Quando **Plateia** estiver marcado e houver votos, a nota final combina 75% nota técnica + 25% média da plateia.
 
 ---
 
@@ -228,17 +172,17 @@ karaoke-interativo/
 ├── client/               # Frontend React + Vite + Tailwind CSS + Web Audio API + WebRTC
 │   ├── public/worklets/  # AudioWorklet de Pitch Shift em tempo real
 │   └── src/
-│       ├── audio/        # Mixer Web Audio, anti-microfonia e motor de notas YIN
-│       ├── components/   # Perfis, Pesquisa/Histórico, Mixer/Sync, Mini Campeonatos, Modal
-│       ├── pages/        # HostApp (Computador) e MobileApp (Smartphone /mobile)
+│       ├── audio/        # Mixer Web Audio, Reverb/EQ/Comp, Anti-Microfonia, Som Ambiente, Gravação e YIN
+│       ├── components/   # Perfis, Busca/Offline/Favoritos, Mixer/FX, Campeonatos, Roleta, Medalhas, Pitch
+│       ├── pages/        # HostApp (/), MobileApp (/mobile) e TvStageApp (/tv)
 │       └── services/     # Cliente REST e WebSocket/WebRTC
 ├── server/src/           # Backend Express + WebSocket + HTTPS local + SQLite (sql.js)
-│   ├── config/           # Caminhos de runtime e catálogo
-│   └── services/         # TLS automático, SQLite, Catálogo, Fila justa, YouTube, DSP, Recomendações
+│   ├── config/           # Caminhos de runtime (.runtime/) e catálogo (catalog/)
+│   └── services/         # TLS automático, SQLite, Catálogo, Fila justa/Dueto, YouTube, DSP, IA Vocal, Recomendações
 ├── shared/               # Tipos TypeScript e normalização (músicas e WhatsApp)
 ├── scripts/launch.mjs    # Inicializador multiplataforma automático
 ├── tests/                # Suíte de testes automatizados (Vitest)
-├── start.sh / start.bat  # Atalhos de 1 comando para Linux/macOS e Windows
+├── start.sh / start.bat  # Atalhos para Linux/macOS e Windows
 └── LICENSE               # Licença MIT
 ```
 
@@ -260,38 +204,36 @@ npm run launch      # Executa o inicializador completo com abertura do navegador
 
 ## Solução de problemas
 
-- **Sem som ao conectar o celular ou dar Play:** clique em qualquer ponto da página do computador ou no botão **Liberar Áudio do Navegador** no mixer (navegadores exigem uma interação inicial para liberar áudio).
-- **Microfone bloqueado no celular:** confirme que você acessou com `https://` (via QR Code) e aceitou o certificado local. Navegadores móveis bloqueiam `getUserMedia` em `http://`.
-- **Celular cortando notas longas ao cantar:** na aba **Microfone** do celular, use o preset **Modo Canto** (mantém supressão de ruído desligada) ou **Voz Pura (Cru)**.
-- **Microfonia ao ligar o microfone do notebook:** mantenha **Anti-Microfonia: ON** e deixe **Sair nas caixas ao vivo** desmarcado no canal **Mic Notebook** se estiver usando os alto-falantes internos do notebook.
-- **Erro ao pesquisar ou baixar vídeo do YouTube:** exclua o binário em `.runtime/bin/yt-dlp` (ou `.exe` no Windows) e reinicie o servidor para baixar automaticamente a versão mais recente do `yt-dlp`.
+- **Sem som ao conectar celular ou dar Play:** clique em qualquer ponto da página do computador ou no botão **Liberar Áudio do Navegador** no mixer.
+- **Microfone bloqueado no celular:** confirme que o endereço começa com `https://` e que o certificado local foi aceito.
+- **Celular cortando notas sustentadas:** use o preset **Modo Canto** ou **Voz Pura (Cru)** na aba **Microfone** do celular.
+- **Microfonia no notebook:** mantenha **Anti-Microfonia: ON** e deixe **Sair nas caixas ao vivo** desmarcado no **Mic Notebook** ao usar os alto-falantes internos.
+- **Erro no YouTube:** exclua `.runtime/bin/yt-dlp` (ou `.exe`) e reinicie o servidor para baixar a versão mais recente do `yt-dlp`.
 
 ---
 
 ## Privacidade, direitos autorais e aviso legal
 
 ### Privacidade e dados pessoais
-- **Armazenamento 100% local:** perfis de usuários, números de WhatsApp, histórico de apresentações, notas e campeonatos ficam salvos apenas na sua máquina em `.runtime/karaoke.sqlite`.
-- **Fora do Git:** o diretório `.runtime/` (incluindo banco SQLite, certificados TLS e cache temporário de mídia) e extensões sensíveis (`*.sqlite`, `*.mp4`, `*.mp3`, `*.key`, `*.crt`) estão bloqueados no `.gitignore`.
-- **Sem telemetria:** o software não coleta métricas externas nem envia dados pessoais para servidores de terceiros.
-- **Sem login do YouTube:** as buscas e downloads ocorrem em modo anônimo (`--no-cookies`), sem acesso à sua conta Google/YouTube.
+- **Armazenamento 100% local:** perfis, números de WhatsApp, favoritos, histórico de notas, campeonatos e **gravações de áudio** ficam armazenados exclusivamente na sua máquina em `.runtime/` (`karaoke.sqlite`, `recordings/`, `stems/`, `cache/`, `certs/`).
+- **Fora do Git:** `.runtime/` e extensões sensíveis (`*.sqlite`, `*.db`, `*.mp4`, `*.mp3`, `*.webm`, `*.ogg`, `*.m4a`, `*.key`, `*.crt`, `*.pem`) estão bloqueados no `.gitignore`.
+- **Sem telemetria e sem login Google:** não há envio de dados a terceiros, e o `yt-dlp` opera em modo anônimo (`--no-cookies`).
 
 ### Direitos autorais e uso responsável
-- **Nenhuma mídia protegida é distribuída:** este repositório não contém nem distribui arquivos de áudio, vídeo ou letras protegidas por direitos autorais. Os arquivos em `catalog/songs/` armazenam apenas identificadores/links públicos e parâmetros matemáticos de análise acústica.
-- **Uso pessoal e doméstico:** este software foi desenvolvido para entretenimento pessoal, familiar e recreativo.
-- **Responsabilidade do operador:** o usuário é responsável por cumprir os Termos de Serviço do YouTube e a legislação de direitos autorais do seu país. Para uso em bares, eventos públicos ou estabelecimentos comerciais, obtenha as autorizações de execução pública aplicáveis (como licenciamento junto ao ECAD no Brasil).
-- **Ferramentas externas:** `ffmpeg` e `yt-dlp` não são incluídos no código-fonte deste repositório; são obtidos separadamente no ambiente do usuário e executados como utilitários externos sob suas respectivas licenças.
+- **Nenhuma mídia protegida é distribuída:** o repositório não hospeda nem distribui áudio, vídeo ou letras protegidas. Os arquivos em `catalog/songs/` guardam apenas metadados públicos (ID/link, título, artista) e métricas matemáticas DSP.
+- **Uso pessoal e doméstico:** destinado a entretenimento familiar e recreativo. O operador é responsável por cumprir os Termos de Serviço do YouTube e leis locais de direitos autorais (para uso comercial/público, obtenha as licenças aplicáveis, como ECAD no Brasil).
+- **Utilitários externos:** `ffmpeg`, `yt-dlp` e (opcionalmente) `demucs` são obtidos separadamente no ambiente do usuário e executados como processos independentes sob suas respectivas licenças.
 
 ---
 
-## Roadmap
+## Roadmap entregue
 
-- **Fase 1 (Concluída — MVP):** Perfis com WhatsApp e Admin, busca YouTube anônima, catálogo JSON no Git com detecção de versões repetidas, normalização LUFS, ajuste de tom, Sync, microfone notebook + smartphone WebRTC (estilo WhatsApp + Modo Canto), anti-microfonia, mixer automático, fila justa com reordenação Admin, alertas de vez, notas confiáveis, sugestões por histórico e mini campeonatos.
-- **Fase 2 (Concluída — Melhorias pós-MVP):** Ajuste de andamento (Tempo preservando tom), controle de voz guia (Mid/Side), modo dueto (2+ microfones com notas individuais e em dupla), música ambiente automática entre faixas e cache local (Modo Offline).
-- **Fase 3 (Melhorias futuras):** Remoção vocal por IA, efeitos no microfone (reverb/equalizador/compressor), modo tela dupla (TV + Painel do Anfitrião), pular introdução/final silencioso, reações ao vivo pelo celular, nota da plateia, feedback visual de afinação em tempo real, favoritos e tom salvo por perfil, roleta/modo desafio, gravação de performances, envio de prints/áudios via WhatsApp e medalhas/estatísticas.
+- **Fase 1 (Concluída — v1.0.0):** Perfis com WhatsApp e Admin, busca YouTube anônima, catálogo JSON no Git com sugestão de versão do histórico, normalização LUFS, ajuste de tom, Sync, microfone notebook + smartphone WebRTC (estilo WhatsApp + Modo Canto), anti-microfonia, mixer automático, fila justa com reordenação Admin, alertas de vez, notas confiáveis, sugestões por histórico e mini campeonatos.
+- **Fase 2 (Concluída — v1.1.0):** Ajuste de andamento (Tempo preservando tom), controle de voz guia (Mid/Side), modo dueto (2+ microfones com notas individuais e em dupla), música ambiente automática entre faixas e cache local (Modo Offline).
+- **Fase 3 (Concluída — v1.2.0):** Remoção vocal (Demucs IA + fallback FFmpeg DSP), efeitos no microfone (reverb, EQ 3 bandas, compressor e gate), modo tela dupla (`/tv`), pular introdução / encerrar cedo, reações ao vivo com som, nota da plateia, barra visual de afinação em tempo real, favoritos com tom salvo por perfil, roleta / modo desafio, gravação local de performances com atalho WhatsApp e medalhas/estatísticas com gráfico de evolução.
 
 ---
 
 ## Licença
 
-Este projeto é distribuído sob a licença **MIT**. Consulte o arquivo [LICENSE](LICENSE) para mais detalhes.
+Este projeto é distribuído sob a licença **MIT**. Consulte [LICENSE](LICENSE).

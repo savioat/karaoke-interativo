@@ -10,7 +10,11 @@ import type {
   PerformanceRecord,
   RankingEntry,
   ScoreBreakdown,
+  UserBadge,
+  UserDetailedStats,
+  UserFavorite,
   UserProfile,
+  UserRecording,
 } from '../../../shared/types.js';
 import { isValidWhatsApp, normalizeWhatsApp } from '../../../shared/normalization.js';
 import { DB_PATH } from '../config/paths.js';
@@ -114,6 +118,33 @@ export class KaraokeDatabase {
         winner_id TEXT,
         status TEXT NOT NULL DEFAULT 'pending',
         FOREIGN KEY(championship_id) REFERENCES championships(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS user_favorites (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        video_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        artist TEXT NOT NULL,
+        thumbnail_url TEXT NOT NULL,
+        preferred_pitch INTEGER NOT NULL DEFAULT 0,
+        preferred_tempo REAL NOT NULL DEFAULT 1.0,
+        created_at TEXT NOT NULL,
+        UNIQUE(user_id, video_id),
+        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+
+      CREATE TABLE IF NOT EXISTS user_recordings (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        video_id TEXT NOT NULL,
+        song_title TEXT NOT NULL,
+        song_artist TEXT NOT NULL,
+        score_total REAL NOT NULL DEFAULT 0,
+        duration_sec REAL NOT NULL DEFAULT 0,
+        file_name TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
       );
     `);
 
@@ -793,5 +824,290 @@ export class KaraokeDatabase {
   public finishChampionship(id: string): void {
     this.db.run(`UPDATE championships SET status = 'completed' WHERE id = ?`, [id]);
     this.save();
+  }
+
+  // ==================== FAVORITOS E TOM SALVO POR PERFIL ====================
+
+  public listFavorites(userId: string): UserFavorite[] {
+    const rows = this.queryAll<{
+      id: string;
+      user_id: string;
+      video_id: string;
+      title: string;
+      artist: string;
+      thumbnail_url: string;
+      preferred_pitch: number;
+      preferred_tempo: number;
+      created_at: string;
+    }>(`SELECT * FROM user_favorites WHERE user_id = ? ORDER BY created_at DESC`, [userId]);
+
+    return rows.map((r) => ({
+      id: r.id,
+      userId: r.user_id,
+      videoId: r.video_id,
+      title: r.title,
+      artist: r.artist,
+      thumbnailUrl: r.thumbnail_url,
+      preferredPitch: Number(r.preferred_pitch),
+      preferredTempo: Number(r.preferred_tempo),
+      createdAt: r.created_at,
+    }));
+  }
+
+  public getFavorite(userId: string, videoId: string): UserFavorite | null {
+    return this.listFavorites(userId).find((f) => f.videoId === videoId) ?? null;
+  }
+
+  public upsertFavorite(input: {
+    userId: string;
+    videoId: string;
+    title: string;
+    artist: string;
+    thumbnailUrl?: string;
+    preferredPitch?: number;
+    preferredTempo?: number;
+  }): UserFavorite {
+    const existing = this.getFavorite(input.userId, input.videoId);
+    const pitch = Math.max(-6, Math.min(6, Math.round(input.preferredPitch ?? 0)));
+    const tempo = Math.round(Math.max(0.75, Math.min(1.25, input.preferredTempo ?? 1.0)) * 100) / 100;
+    const thumb = input.thumbnailUrl || `https://i.ytimg.com/vi/${input.videoId}/hqdefault.jpg`;
+
+    if (existing) {
+      this.db.run(
+        `UPDATE user_favorites SET title = ?, artist = ?, thumbnail_url = ?, preferred_pitch = ?, preferred_tempo = ?
+         WHERE user_id = ? AND video_id = ?`,
+        [input.title, input.artist, thumb, pitch, tempo, input.userId, input.videoId],
+      );
+      this.save();
+      return this.getFavorite(input.userId, input.videoId)!;
+    }
+
+    const id = crypto.randomUUID();
+    const createdAt = new Date().toISOString();
+    this.db.run(
+      `INSERT INTO user_favorites (id, user_id, video_id, title, artist, thumbnail_url, preferred_pitch, preferred_tempo, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, input.userId, input.videoId, input.title, input.artist, thumb, pitch, tempo, createdAt],
+    );
+    this.save();
+    return this.getFavorite(input.userId, input.videoId)!;
+  }
+
+  public removeFavorite(userId: string, videoId: string): void {
+    this.db.run(`DELETE FROM user_favorites WHERE user_id = ? AND video_id = ?`, [userId, videoId]);
+    this.save();
+  }
+
+  // ==================== GRAVACOES LOCAIS POR PERFIL ====================
+
+  public createRecording(input: {
+    userId: string;
+    videoId: string;
+    songTitle: string;
+    songArtist: string;
+    scoreTotal: number;
+    durationSec: number;
+    fileName: string;
+  }): UserRecording {
+    const user = this.getUserById(input.userId);
+    if (!user) throw new Error('Usuário não encontrado para salvar gravação.');
+
+    const id = crypto.randomUUID();
+    const createdAt = new Date().toISOString();
+    this.db.run(
+      `INSERT INTO user_recordings (id, user_id, video_id, song_title, song_artist, score_total, duration_sec, file_name, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        id,
+        input.userId,
+        input.videoId,
+        input.songTitle,
+        input.songArtist,
+        input.scoreTotal,
+        input.durationSec,
+        input.fileName,
+        createdAt,
+      ],
+    );
+    this.save();
+
+    return {
+      id,
+      userId: user.id,
+      userName: user.name,
+      videoId: input.videoId,
+      songTitle: input.songTitle,
+      songArtist: input.songArtist,
+      scoreTotal: input.scoreTotal,
+      durationSec: input.durationSec,
+      audioUrl: `/api/recordings/${id}/audio`,
+      createdAt,
+    };
+  }
+
+  public getRecordingFile(id: string): string | null {
+    const row = this.queryOne<{ file_name: string }>(
+      `SELECT file_name FROM user_recordings WHERE id = ?`,
+      [id],
+    );
+    return row?.file_name ?? null;
+  }
+
+  public listRecordings(userId?: string): UserRecording[] {
+    const sql = userId
+      ? `SELECT r.*, u.name AS user_name FROM user_recordings r JOIN users u ON u.id = r.user_id WHERE r.user_id = ? ORDER BY r.created_at DESC LIMIT 30`
+      : `SELECT r.*, u.name AS user_name FROM user_recordings r JOIN users u ON u.id = r.user_id ORDER BY r.created_at DESC LIMIT 30`;
+    const rows = this.queryAll<Record<string, unknown>>(sql, userId ? [userId] : []);
+    return rows.map((r) => ({
+      id: String(r.id),
+      userId: String(r.user_id),
+      userName: String(r.user_name),
+      videoId: String(r.video_id),
+      songTitle: String(r.song_title),
+      songArtist: String(r.song_artist),
+      scoreTotal: Number(r.score_total),
+      durationSec: Number(r.duration_sec),
+      audioUrl: `/api/recordings/${String(r.id)}/audio`,
+      createdAt: String(r.created_at),
+    }));
+  }
+
+  public deleteRecording(id: string): string | null {
+    const fileName = this.getRecordingFile(id);
+    this.db.run(`DELETE FROM user_recordings WHERE id = ?`, [id]);
+    this.save();
+    return fileName;
+  }
+
+  // ==================== MEDALHAS E ESTATISTICAS POR PERFIL ====================
+
+  public getUserDetailedStats(userId: string): UserDetailedStats | null {
+    const user = this.getUserById(userId);
+    if (!user) return null;
+
+    const performances = this.listPerformances(userId, 100);
+    const totalSongs = performances.length;
+    const avgScore =
+      totalSongs > 0
+        ? Math.round((performances.reduce((acc, p) => acc + p.score.total, 0) / totalSongs) * 10) / 10
+        : 0;
+    const bestScore =
+      totalSongs > 0 ? Math.round(Math.max(...performances.map((p) => p.score.total)) * 10) / 10 : 0;
+    const bestPitchAccuracy =
+      totalSongs > 0
+        ? Math.round(Math.max(...performances.map((p) => p.score.pitchAccuracy)) * 10) / 10
+        : 0;
+
+    // Artistas mais cantados
+    const artistMap = new Map<string, { count: number; total: number }>();
+    for (const p of performances) {
+      const a = p.songArtist || 'Desconhecido';
+      const prev = artistMap.get(a) ?? { count: 0, total: 0 };
+      artistMap.set(a, { count: prev.count + 1, total: prev.total + p.score.total });
+    }
+    const topArtists = Array.from(artistMap.entries())
+      .map(([artist, v]) => ({
+        artist,
+        count: v.count,
+        avgScore: Math.round((v.total / v.count) * 10) / 10,
+      }))
+      .sort((a, b) => b.count - a.count || b.avgScore - a.avgScore)
+      .slice(0, 5);
+
+    const scoreHistory = [...performances]
+      .reverse()
+      .slice(-15)
+      .map((p) => ({
+        songTitle: p.songTitle,
+        score: p.score.total,
+        performedAt: p.performedAt,
+      }));
+
+    // Verifica vitorias em campeonatos encerrados
+    const championships = this.listChampionships();
+    const wonChampionship = championships.some(
+      (c) => c.status === 'completed' && c.standings[0]?.userId === userId,
+    );
+    const usedMobileMic = performances.some(
+      (p) => p.micSource === 'smartphone' || p.micSource === 'both',
+    );
+    const improvedRecently =
+      scoreHistory.length >= 2 &&
+      scoreHistory[scoreHistory.length - 1].score > scoreHistory[0].score;
+
+    const favorites = this.listFavorites(userId);
+    const recordings = this.listRecordings(userId);
+
+    const badges: UserBadge[] = [
+      {
+        id: 'first-song',
+        title: 'Estreia no Palco',
+        emoji: '🎤',
+        description: 'Concluiu sua primeira apresentação pontuada',
+        unlocked: totalSongs >= 1,
+      },
+      {
+        id: 'grade-s',
+        title: 'Nota S (Estrela)',
+        emoji: '🌟',
+        description: 'Alcançou nota igual ou superior a 90',
+        unlocked: bestScore >= 90,
+      },
+      {
+        id: 'golden-pitch',
+        title: 'Afinação de Ouro',
+        emoji: '🎯',
+        description: 'Atingiu 92+ em Afinação na Escala',
+        unlocked: bestPitchAccuracy >= 92,
+      },
+      {
+        id: 'marathon',
+        title: 'Maratonista do Palco',
+        emoji: '🔥',
+        description: 'Cantou 5 ou mais músicas',
+        unlocked: totalSongs >= 5,
+      },
+      {
+        id: 'champion',
+        title: 'Campeão da Noite',
+        emoji: '🏆',
+        description: 'Venceu um mini campeonato',
+        unlocked: wonChampionship,
+      },
+      {
+        id: 'mobile-singer',
+        title: 'Cantor Conectado',
+        emoji: '📱',
+        description: 'Cantou usando microfone do smartphone',
+        unlocked: usedMobileMic,
+      },
+      {
+        id: 'evolving',
+        title: 'Em Evolução',
+        emoji: '📈',
+        description: 'Superou a nota da sua primeira apresentação',
+        unlocked: improvedRecently,
+      },
+      {
+        id: 'collector',
+        title: 'Repertório Próprio',
+        emoji: '❤️',
+        description: 'Salvou pelo menos 1 música nos favoritos',
+        unlocked: favorites.length >= 1,
+      },
+    ];
+
+    return {
+      user,
+      totalSongs,
+      avgScore,
+      bestScore,
+      bestPitchAccuracy,
+      topArtists,
+      scoreHistory,
+      badges,
+      favorites,
+      recordings,
+    };
   }
 }

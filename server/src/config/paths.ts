@@ -25,13 +25,23 @@ export const CATALOG_SONGS_DIR = path.join(CATALOG_DIR, 'songs');
 
 export const RUNTIME_DIR = path.join(PROJECT_ROOT, '.runtime');
 export const CACHE_MEDIA_DIR = path.join(RUNTIME_DIR, 'cache');
+export const STEMS_DIR = path.join(RUNTIME_DIR, 'stems');
+export const RECORDINGS_DIR = path.join(RUNTIME_DIR, 'recordings');
 export const BIN_DIR = path.join(RUNTIME_DIR, 'bin');
 export const CERTS_DIR = path.join(RUNTIME_DIR, 'certs');
 export const DB_PATH = path.join(RUNTIME_DIR, 'karaoke.sqlite');
 export const CLIENT_DIST_DIR = path.join(PROJECT_ROOT, 'dist', 'client');
 
 export function ensureRuntimeDirs(): void {
-  for (const dir of [CATALOG_SONGS_DIR, RUNTIME_DIR, CACHE_MEDIA_DIR, BIN_DIR, CERTS_DIR]) {
+  for (const dir of [
+    CATALOG_SONGS_DIR,
+    RUNTIME_DIR,
+    CACHE_MEDIA_DIR,
+    STEMS_DIR,
+    RECORDINGS_DIR,
+    BIN_DIR,
+    CERTS_DIR,
+  ]) {
     fs.mkdirSync(dir, { recursive: true });
   }
 }

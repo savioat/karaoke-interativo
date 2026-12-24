@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
@@ -5,12 +6,13 @@ import http from 'node:http';
 import express from 'express';
 import QRCode from 'qrcode';
 import { z } from 'zod';
-import { CLIENT_DIST_DIR, ensureRuntimeDirs } from './config/paths.js';
+import { CLIENT_DIST_DIR, RECORDINGS_DIR, ensureRuntimeDirs } from './config/paths.js';
 import { ensureLocalTlsCertificate } from './services/tls.js';
 import { CatalogStore } from './services/catalogStore.js';
 import { KaraokeDatabase } from './services/database.js';
 import { QueueManager } from './services/queueManager.js';
 import { YouTubeService } from './services/ytdlp.js';
+import { VocalRemovalService } from './services/vocalRemoval.js';
 import { analyzeMediaFile } from './services/dspAnalyzer.js';
 import { buildRecommendations } from './services/recommendations.js';
 import { RealtimeHub } from './services/wsHub.js';
@@ -50,6 +52,39 @@ const reorderQueueSchema = z.object({
   itemId: z.string().min(1),
   action: z.enum(['up', 'down', 'top']),
   requestedByUserId: z.string().optional(),
+});
+
+const favoriteSchema = z.object({
+  videoId: z.string().min(5).max(32),
+  title: z.string().min(1).max(200),
+  artist: z.string().max(150).default(''),
+  thumbnailUrl: z.string().optional(),
+  preferredPitch: z.number().int().min(-6).max(6).optional(),
+  preferredTempo: z.number().min(0.75).max(1.25).optional(),
+});
+
+const audienceVoteSchema = z.object({
+  queueItemId: z.string().min(1),
+  voterKey: z.string().min(1).max(80),
+  score: z.number().min(0).max(100),
+});
+
+const reactionSchema = z.object({
+  emoji: z.string().min(1).max(12),
+  label: z.string().max(40).default(''),
+  sound: z.enum(['applause', 'cheer', 'sparkle', 'none']).default('none'),
+  byUserName: z.string().max(60).default('Plateia'),
+});
+
+const recordingUploadSchema = z.object({
+  userId: z.string().min(1),
+  videoId: z.string().min(1),
+  songTitle: z.string().min(1),
+  songArtist: z.string().default(''),
+  scoreTotal: z.number().min(0).max(100).default(0),
+  durationSec: z.number().nonnegative().default(0),
+  audioBase64: z.string().min(20),
+  mimeType: z.string().default('audio/webm'),
 });
 
 const updateUserSchema = createUserSchema.partial();
@@ -115,9 +150,10 @@ export async function startKaraokeServer(options?: {
 
   const queueManager = new QueueManager();
   const youtube = new YouTubeService(catalog);
+  const vocalRemoval = new VocalRemovalService();
 
   const app = express();
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '25mb' }));
 
   // Servir servidor HTTP ou HTTPS local automatico
   let server: https.Server | http.Server;
@@ -406,15 +442,13 @@ export async function startKaraokeServer(options?: {
   });
 
   // Stream HTTP com suporte a Range (seeking instantaneo no elemento <video>)
-  app.get('/api/media/:videoId', (req, res) => {
-    const { videoId } = req.params;
-    const mediaPath = youtube.getCachedMediaPath(videoId);
-    if (!fs.existsSync(mediaPath)) {
-      res.status(404).json({ error: 'Mídia ainda não preparada. Chame /prepare primeiro.' });
+  const streamMediaFile = (filePath: string, req: express.Request, res: express.Response) => {
+    if (!fs.existsSync(filePath)) {
+      res.status(404).json({ error: 'Mídia ainda não preparada.' });
       return;
     }
 
-    const stat = fs.statSync(mediaPath);
+    const stat = fs.statSync(filePath);
     const fileSize = stat.size;
     const range = req.headers.range;
 
@@ -430,14 +464,44 @@ export async function startKaraokeServer(options?: {
         'Content-Length': chunkSize,
         'Content-Type': 'video/mp4',
       });
-      fs.createReadStream(mediaPath, { start, end }).pipe(res);
+      fs.createReadStream(filePath, { start, end }).pipe(res);
     } else {
       res.writeHead(200, {
         'Content-Length': fileSize,
         'Content-Type': 'video/mp4',
       });
-      fs.createReadStream(mediaPath).pipe(res);
+      fs.createReadStream(filePath).pipe(res);
     }
+  };
+
+  app.get('/api/media/:videoId', (req, res) => {
+    streamMediaFile(youtube.getCachedMediaPath(req.params.videoId), req, res);
+  });
+
+  // ==================== API: REMOCAO VOCAL IA (FASE 3) ====================
+
+  app.get('/api/songs/:videoId/vocal-removal', (req, res) => {
+    res.json(vocalRemoval.getStatus(req.params.videoId));
+  });
+
+  app.post('/api/songs/:videoId/vocal-removal', async (req, res) => {
+    const { videoId } = req.params;
+    try {
+      const ffmpeg = await youtube.detectFfmpeg();
+      if (!ffmpeg) {
+        res.status(503).json({ error: 'FFmpeg não disponível para remoção vocal.' });
+        return;
+      }
+      const sourcePath = await youtube.ensureMediaFile(videoId);
+      const status = await vocalRemoval.generateInstrumental(videoId, sourcePath, ffmpeg);
+      res.json(status);
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/media/:videoId/instrumental', (req, res) => {
+    streamMediaFile(vocalRemoval.getInstrumentalPath(req.params.videoId), req, res);
   });
 
   // ==================== API: FILA COM ROTACAO JUSTA ====================
@@ -479,6 +543,16 @@ export async function startKaraokeServer(options?: {
     });
 
     const duetUser = parsed.data.duetUserId ? db.getUserById(parsed.data.duetUserId) : null;
+    // Se o usuario favoritou esta musica com tom/andamento preferidos, aplica automaticamente!
+    const savedFavorite = db.getFavorite(user.id, catalogSong.videoId);
+    const resolvedPitch =
+      parsed.data.pitchSemitones !== undefined
+        ? parsed.data.pitchSemitones
+        : (savedFavorite?.preferredPitch ?? 0);
+    const resolvedTempo =
+      parsed.data.tempoRate !== undefined
+        ? parsed.data.tempoRate
+        : (savedFavorite?.preferredTempo ?? 1.0);
 
     const { item, startedImmediately } = queueManager.addToQueue({
       videoId: catalogSong.videoId,
@@ -489,8 +563,8 @@ export async function startKaraokeServer(options?: {
       durationSec: catalogSong.durationSec,
       user,
       duetUser,
-      pitchSemitones: parsed.data.pitchSemitones ?? 0,
-      tempoRate: parsed.data.tempoRate ?? 1.0,
+      pitchSemitones: resolvedPitch,
+      tempoRate: resolvedTempo,
       championshipId: parsed.data.championshipId ?? null,
       championshipMatchId: parsed.data.championshipMatchId ?? null,
     });
@@ -641,6 +715,7 @@ export async function startKaraokeServer(options?: {
   });
 
   app.post('/api/queue/next', (_req, res) => {
+    hub.clearAudienceVotes();
     const next = queueManager.advanceToNext();
     hub.broadcastRoomState();
     hub.notifyTurnAlerts();
@@ -745,6 +820,144 @@ export async function startKaraokeServer(options?: {
     });
 
     res.json({ ok: true, action: parsed.data.action, by: user.name });
+  });
+
+  // ==================== API: FAVORITOS, ESTATISTICAS & MEDALHAS (FASE 3) ====================
+
+  app.get('/api/users/:id/favorites', (req, res) => {
+    res.json(db.listFavorites(req.params.id));
+  });
+
+  app.post('/api/users/:id/favorites', (req, res) => {
+    const parsed = favoriteSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Dados inválidos para salvar favorito.' });
+      return;
+    }
+    const fav = db.upsertFavorite({
+      userId: req.params.id,
+      ...parsed.data,
+    });
+    res.status(201).json(fav);
+  });
+
+  app.delete('/api/users/:id/favorites/:videoId', (req, res) => {
+    db.removeFavorite(req.params.id, req.params.videoId);
+    res.status(204).end();
+  });
+
+  app.get('/api/users/:id/stats', (req, res) => {
+    const stats = db.getUserDetailedStats(req.params.id);
+    if (!stats) {
+      res.status(404).json({ error: 'Perfil não encontrado.' });
+      return;
+    }
+    res.json(stats);
+  });
+
+  // ==================== API: REACOES AO VIVO & NOTA DA PLATEIA (FASE 3) ====================
+
+  app.post('/api/stage/reaction', (req, res) => {
+    const parsed = reactionSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Reação inválida.' });
+      return;
+    }
+    const event = {
+      id: crypto.randomUUID(),
+      ...parsed.data,
+      createdAt: Date.now(),
+    };
+    hub.broadcast({ type: 'stage:reaction', payload: event });
+    res.status(201).json(event);
+  });
+
+  app.get('/api/audience/votes', (_req, res) => {
+    res.json(hub.getAudienceVotes());
+  });
+
+  app.post('/api/audience/vote', (req, res) => {
+    const parsed = audienceVoteSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Voto inválido.' });
+      return;
+    }
+    const summary = hub.recordAudienceVote(
+      parsed.data.queueItemId,
+      parsed.data.voterKey,
+      parsed.data.score,
+    );
+    res.status(201).json(summary);
+  });
+
+  // ==================== API: GRAVACOES LOCAIS (FASE 3) ====================
+
+  app.get('/api/recordings', (req, res) => {
+    const userId = req.query.userId ? String(req.query.userId) : undefined;
+    res.json(db.listRecordings(userId));
+  });
+
+  app.post('/api/recordings', (req, res) => {
+    const parsed = recordingUploadSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'Payload de gravação inválido.' });
+      return;
+    }
+    try {
+      fs.mkdirSync(RECORDINGS_DIR, { recursive: true });
+      const ext = parsed.data.mimeType.includes('ogg')
+        ? 'ogg'
+        : parsed.data.mimeType.includes('mp4')
+          ? 'm4a'
+          : 'webm';
+      const fileName = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}.${ext}`;
+      const base64Body = parsed.data.audioBase64.replace(/^data:[^;]+;base64,/, '');
+      fs.writeFileSync(path.join(RECORDINGS_DIR, fileName), Buffer.from(base64Body, 'base64'));
+
+      const record = db.createRecording({
+        userId: parsed.data.userId,
+        videoId: parsed.data.videoId,
+        songTitle: parsed.data.songTitle,
+        songArtist: parsed.data.songArtist,
+        scoreTotal: parsed.data.scoreTotal,
+        durationSec: parsed.data.durationSec,
+        fileName,
+      });
+      res.status(201).json(record);
+    } catch (err) {
+      res.status(500).json({ error: (err as Error).message });
+    }
+  });
+
+  app.get('/api/recordings/:id/audio', (req, res) => {
+    const fileName = db.getRecordingFile(req.params.id);
+    if (!fileName) {
+      res.status(404).json({ error: 'Gravação não encontrada.' });
+      return;
+    }
+    const fullPath = path.join(RECORDINGS_DIR, fileName);
+    if (!fs.existsSync(fullPath)) {
+      res.status(404).json({ error: 'Arquivo de gravação ausente no disco.' });
+      return;
+    }
+    const contentType = fileName.endsWith('.ogg')
+      ? 'audio/ogg'
+      : fileName.endsWith('.m4a')
+        ? 'audio/mp4'
+        : 'audio/webm';
+    res.setHeader('Content-Type', contentType);
+    fs.createReadStream(fullPath).pipe(res);
+  });
+
+  app.delete('/api/recordings/:id', (req, res) => {
+    const fileName = db.deleteRecording(req.params.id);
+    if (fileName) {
+      const fullPath = path.join(RECORDINGS_DIR, fileName);
+      if (fs.existsSync(fullPath)) {
+        fs.unlinkSync(fullPath);
+      }
+    }
+    res.status(204).end();
   });
 
   // ==================== FRONTEND ESTATICO (PRODUCAO) ====================

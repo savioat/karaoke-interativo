@@ -1,4 +1,9 @@
-import type { DuetScoreResult, ScoreBreakdown, SongAnalysis } from '../../../shared/types';
+import type {
+  DuetScoreResult,
+  LivePitchFeedback,
+  ScoreBreakdown,
+  SongAnalysis,
+} from '../../../shared/types';
 import { VocalScoringSession } from './scoringEngine';
 import { FillerMusicPlayer } from './fillerMusic';
 
@@ -12,10 +17,18 @@ export interface MixerSettings {
   autoMix: boolean;
   autoNormalize: boolean;
   pitchSemitones: number; // -6..+6
-  tempoRate: number; // 0.75..1.25 (Fase 2: andamento sem mudar o tom)
-  guideVocalLevel: number; // 0..100 (50 = neutro, <50 atenua voz central, >50 reforca voz guia)
-  fillerMusicEnabled: boolean; // Fase 2: musica ambiente nos intervalos
+  tempoRate: number; // 0.75..1.25
+  guideVocalLevel: number; // 0..100
+  fillerMusicEnabled: boolean;
   fillerMusicVolume: number; // 0..1
+  // Fase 3: Efeitos no microfone
+  micReverbWet: number; // 0..0.65 (eco de palco)
+  micEqLow: number; // -12..+12 dB
+  micEqMid: number; // -12..+12 dB
+  micEqHigh: number; // -12..+12 dB
+  micCompressorEnabled: boolean;
+  micNoiseGateThreshold: number; // 0.02..0.25
+  reactionsSoundEnabled: boolean;
   audioDelayMs: number; // 0..500
   micLatencyMs: number; // 0..500
 }
@@ -27,10 +40,12 @@ export interface LiveMeters {
   autoDuckingActive: boolean;
   audioSuspended: boolean;
   fillerMusicPlaying: boolean;
+  isRecording: boolean;
   isVoiced: boolean;
   liveScore: number;
   liveScore2: number | null;
   inTuneScore: number;
+  pitchFeedback: LivePitchFeedback;
 }
 
 export const DEFAULT_MIXER_SETTINGS: MixerSettings = {
@@ -47,6 +62,13 @@ export const DEFAULT_MIXER_SETTINGS: MixerSettings = {
   guideVocalLevel: 50,
   fillerMusicEnabled: true,
   fillerMusicVolume: 0.35,
+  micReverbWet: 0.18,
+  micEqLow: 0,
+  micEqMid: 1,
+  micEqHigh: 1,
+  micCompressorEnabled: true,
+  micNoiseGateThreshold: 0.08,
+  reactionsSoundEnabled: true,
   audioDelayMs: 0,
   micLatencyMs: 70,
 };
@@ -59,19 +81,35 @@ interface MobilePeerAudio {
 }
 
 /**
+ * Gera um Impulse Response (IR) estereo de reverb de palco em memoria (sem arquivos externos).
+ */
+function createStageReverbBuffer(ctx: AudioContext, durationSec = 1.6, decay = 2.6): AudioBuffer {
+  const length = Math.floor(ctx.sampleRate * durationSec);
+  const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
+  for (let ch = 0; ch < 2; ch++) {
+    const data = buffer.getChannelData(ch);
+    for (let i = 0; i < length; i++) {
+      const env = Math.pow(1 - i / length, decay);
+      data[i] = (Math.random() * 2 - 1) * env * 0.45;
+    }
+  }
+  return buffer;
+}
+
+/**
  * Motor central de audio no computador (Web Audio API):
  * - Mixa video + microfone notebook + 2+ smartphones WebRTC (Modo Dueto)
- * - Ajuste de Tom (Pitch Shift) e Andamento (Tempo preservando tom) independentes
- * - Controle de Voz Guia (Mid/Side Center Vocal Control) em tempo real
- * - Musica ambiente (Filler Music) automatica entre faixas
- * - Cadeia anti-microfonia no retorno do notebook
+ * - Ajuste de Tom (Pitch Shift), Andamento (Tempo) e Controle de Voz Guia (Mid/Side)
+ * - Efeitos de microfone: Reverb de palco, EQ 3 bandas, Compressor e Noise Gate
+ * - Gravacao local de performances (MediaRecorder) + Efeitos sonoros de reacoes da plateia
+ * - Musica ambiente (Filler Music) automatica entre faixas + Anti-Microfonia
  */
 export class KaraokeAudioEngine {
   private ctx: AudioContext | null = null;
   private workletReady = false;
   private initPromise: Promise<void> | null = null;
 
-  // Cadeia da musica (inclui processador Mid/Side para Voz Guia)
+  // Cadeia da musica
   private videoElement: HTMLVideoElement | null = null;
   private mediaSource: MediaElementAudioSourceNode | null = null;
   private musicUserGain: GainNode | null = null;
@@ -86,6 +124,16 @@ export class KaraokeAudioEngine {
   private fillerPlayer: FillerMusicPlayer | null = null;
   private fillerMusicPlaying = false;
 
+  // Barramento de efeitos vocais (EQ 3 bandas + Compressor + Reverb de palco)
+  private vocalFxInput: GainNode | null = null;
+  private vocalEqLow: BiquadFilterNode | null = null;
+  private vocalEqMid: BiquadFilterNode | null = null;
+  private vocalEqHigh: BiquadFilterNode | null = null;
+  private vocalComp: DynamicsCompressorNode | null = null;
+  private vocalDryGain: GainNode | null = null;
+  private vocalReverbConvolver: ConvolverNode | null = null;
+  private vocalReverbWetGain: GainNode | null = null;
+
   // Cadeia do microfone local (notebook) + protecao anti-microfonia
   private notebookStream: MediaStream | null = null;
   private notebookSource: MediaStreamAudioSourceNode | null = null;
@@ -98,16 +146,20 @@ export class KaraokeAudioEngine {
   private notebookLimiter: DynamicsCompressorNode | null = null;
   private notebookAnalyser: AnalyserNode | null = null;
 
-  // Cadeia de microfones remotos (smartphones WebRTC — suporta 2+ para Modo Dueto)
+  // Cadeia de microfones remotos (smartphones WebRTC)
   private mobileContainerEl: HTMLDivElement | null = null;
   private mobileSources = new Map<string, MobilePeerAudio>();
   private mobileBusGain: GainNode | null = null;
   private mobileAnalyser: AnalyserNode | null = null;
 
-  // Barramento de pontuacao (Solo ou Dueto em 2 canais independentes) e Master
+  // Pontuacao, Gravacao e Master
   private scoringMixBus: GainNode | null = null;
   private scoringAnalyser: AnalyserNode | null = null;
   private masterCompressor: DynamicsCompressorNode | null = null;
+  private recordDestination: MediaStreamAudioDestinationNode | null = null;
+  private mediaRecorder: MediaRecorder | null = null;
+  private recordChunks: Blob[] = [];
+  private recordStartedAt = 0;
 
   private settings: MixerSettings = { ...DEFAULT_MIXER_SETTINGS };
   private currentAnalysis: SongAnalysis | null = null;
@@ -178,8 +230,54 @@ export class KaraokeAudioEngine {
     this.masterCompressor.release.value = 0.16;
     this.masterCompressor.connect(this.ctx.destination);
 
+    // Destino de gravacao recebe master (musica + efeitos vocais) + voz limpa
+    this.recordDestination = this.ctx.createMediaStreamDestination();
+    this.masterCompressor.connect(this.recordDestination);
+
     // Musica ambiente entre apresentacoes
     this.fillerPlayer = new FillerMusicPlayer(this.ctx, this.masterCompressor);
+
+    // Barramento de efeitos vocais (EQ 3 bandas -> Compressor -> Dry + Reverb de palco -> Master)
+    this.vocalFxInput = this.ctx.createGain();
+    this.vocalEqLow = this.ctx.createBiquadFilter();
+    this.vocalEqLow.type = 'lowshelf';
+    this.vocalEqLow.frequency.value = 220;
+
+    this.vocalEqMid = this.ctx.createBiquadFilter();
+    this.vocalEqMid.type = 'peaking';
+    this.vocalEqMid.frequency.value = 1500;
+    this.vocalEqMid.Q.value = 1.0;
+
+    this.vocalEqHigh = this.ctx.createBiquadFilter();
+    this.vocalEqHigh.type = 'highshelf';
+    this.vocalEqHigh.frequency.value = 4200;
+
+    this.vocalComp = this.ctx.createDynamicsCompressor();
+    this.vocalComp.threshold.value = -18;
+    this.vocalComp.knee.value = 10;
+    this.vocalComp.ratio.value = 4;
+    this.vocalComp.attack.value = 0.005;
+    this.vocalComp.release.value = 0.15;
+
+    this.vocalDryGain = this.ctx.createGain();
+    this.vocalDryGain.gain.value = 1.0;
+
+    this.vocalReverbConvolver = this.ctx.createConvolver();
+    this.vocalReverbConvolver.buffer = createStageReverbBuffer(this.ctx, 1.5, 2.5);
+    this.vocalReverbWetGain = this.ctx.createGain();
+    this.vocalReverbWetGain.gain.value = 0.18;
+
+    this.vocalFxInput
+      .connect(this.vocalEqLow)
+      .connect(this.vocalEqMid)
+      .connect(this.vocalEqHigh)
+      .connect(this.vocalComp);
+
+    this.vocalComp.connect(this.vocalDryGain).connect(this.masterCompressor);
+    this.vocalComp
+      .connect(this.vocalReverbConvolver)
+      .connect(this.vocalReverbWetGain)
+      .connect(this.masterCompressor);
 
     // Barramento da musica com Mid/Side Center Vocal Control (Controle de Voz Guia)
     this.mediaSource = this.ctx.createMediaElementSource(videoElement);
@@ -190,7 +288,6 @@ export class KaraokeAudioEngine {
     this.musicAnalyser = this.ctx.createAnalyser();
     this.musicAnalyser.fftSize = 1024;
 
-    // Mid/Side processor para controlar voz central (Voz Guia)
     const splitter = this.ctx.createChannelSplitter(2);
     const merger = this.ctx.createChannelMerger(2);
 
@@ -227,7 +324,6 @@ export class KaraokeAudioEngine {
     sideR.connect(sideBus);
     sideBus.connect(sideInv);
 
-    // Recombinacao L = Mid + Side, R = Mid - Side
     this.guideVocalFilter.connect(merger, 0, 0);
     sideBus.connect(merger, 0, 0);
     this.guideVocalFilter.connect(merger, 0, 1);
@@ -255,18 +351,21 @@ export class KaraokeAudioEngine {
     preOutputNode.connect(splitter);
     merger.connect(this.musicAnalyser).connect(this.masterCompressor);
 
-    // Barramento de pontuacao vocal
+    // Barramento de pontuacao vocal + envio para gravacao
     this.scoringMixBus = this.ctx.createGain();
     this.scoringAnalyser = this.ctx.createAnalyser();
     this.scoringAnalyser.fftSize = 2048;
     this.scoringMixBus.connect(this.scoringAnalyser);
+    this.scoringMixBus.connect(this.recordDestination);
 
-    // Barramento de analise dos microfones remotos (smartphones)
+    // Barramento de analise + efeito reverb opcional dos microfones remotos (smartphones)
     this.mobileBusGain = this.ctx.createGain();
     this.mobileAnalyser = this.ctx.createAnalyser();
     this.mobileAnalyser.fftSize = 1024;
     this.mobileBusGain.connect(this.mobileAnalyser);
     this.mobileBusGain.connect(this.scoringMixBus);
+    // Reverb paralelo suave para smartphones quando reverb > 0 e monitor ativo
+    this.mobileBusGain.connect(this.vocalReverbConvolver);
 
     this.applySettings();
     this.startMeterLoop();
@@ -295,9 +394,6 @@ export class KaraokeAudioEngine {
     this.applyNormalization();
   }
 
-  /**
-   * Controla a musica ambiente entre faixas (fade-in quando parado, fade-out ao tocar).
-   */
   public setStagePlaying(stageIsPlaying: boolean): void {
     if (!this.fillerPlayer) return;
     if (!stageIsPlaying && this.settings.fillerMusicEnabled) {
@@ -308,6 +404,103 @@ export class KaraokeAudioEngine {
       this.fillerPlayer.stop();
       this.fillerMusicPlaying = false;
     }
+  }
+
+  // ==================== GRAVACAO DE PERFORMANCE (FASE 3) ====================
+
+  public startRecording(): boolean {
+    if (!this.recordDestination || typeof MediaRecorder === 'undefined') return false;
+    if (this.mediaRecorder && this.mediaRecorder.state === 'recording') return true;
+
+    const preferredTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus'];
+    const mimeType = preferredTypes.find((t) => MediaRecorder.isTypeSupported(t)) || '';
+
+    this.recordChunks = [];
+    this.recordStartedAt = Date.now();
+    this.mediaRecorder = new MediaRecorder(
+      this.recordDestination.stream,
+      mimeType ? { mimeType } : undefined,
+    );
+    this.mediaRecorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) {
+        this.recordChunks.push(ev.data);
+      }
+    };
+    this.mediaRecorder.start(500);
+    return true;
+  }
+
+  public async stopRecording(): Promise<{
+    blob: Blob;
+    durationSec: number;
+    mimeType: string;
+  } | null> {
+    const rec = this.mediaRecorder;
+    if (!rec || rec.state === 'inactive') return null;
+
+    return new Promise((resolve) => {
+      rec.onstop = () => {
+        const mimeType = rec.mimeType || 'audio/webm';
+        const blob = new Blob(this.recordChunks, { type: mimeType });
+        const durationSec = Math.round(((Date.now() - this.recordStartedAt) / 1000) * 10) / 10;
+        this.mediaRecorder = null;
+        this.recordChunks = [];
+        resolve(blob.size > 1000 ? { blob, durationSec, mimeType } : null);
+      };
+      rec.stop();
+    });
+  }
+
+  public isRecordingActive(): boolean {
+    return Boolean(this.mediaRecorder && this.mediaRecorder.state === 'recording');
+  }
+
+  // ==================== EFEITOS SONOROS DE REACOES DA PLATEIA ====================
+
+  public playReactionSound(kind: 'applause' | 'cheer' | 'sparkle' | 'none'): void {
+    if (!this.settings.reactionsSoundEnabled || kind === 'none' || !this.ctx || !this.masterCompressor) {
+      return;
+    }
+    void this.resume();
+    const now = this.ctx.currentTime;
+
+    if (kind === 'applause') {
+      // Sintetiza aplausos curtos (ruido branco filtrado em banda com pulsos)
+      const dur = 0.85;
+      const buf = this.ctx.createBuffer(1, Math.floor(this.ctx.sampleRate * dur), this.ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < data.length; i++) {
+        const t = i / this.ctx.sampleRate;
+        const clapMod = 0.55 + 0.45 * Math.sin(2 * Math.PI * 11 * t);
+        const env = Math.sin((Math.PI * i) / data.length);
+        data[i] = (Math.random() * 2 - 1) * clapMod * env * 0.3;
+      }
+      const src = this.ctx.createBufferSource();
+      src.buffer = buf;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 1400;
+      bp.Q.value = 0.8;
+      src.connect(bp).connect(this.masterCompressor);
+      src.start(now);
+      return;
+    }
+
+    const freqs = kind === 'sparkle' ? [880, 1108.73, 1318.51] : [523.25, 659.25, 783.99, 1046.5];
+    freqs.forEach((f, idx) => {
+      if (!this.ctx || !this.masterCompressor) return;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.value = f;
+      const t0 = now + idx * 0.06;
+      gain.gain.setValueAtTime(0.001, t0);
+      gain.gain.exponentialRampToValueAtTime(0.12, t0 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, t0 + 0.25);
+      osc.connect(gain).connect(this.masterCompressor);
+      osc.start(t0);
+      osc.stop(t0 + 0.26);
+    });
   }
 
   private applyNormalization(): void {
@@ -354,12 +547,25 @@ export class KaraokeAudioEngine {
         param?.setTargetAtTime(this.settings.pitchSemitones, now, 0.04);
       }
 
-      // Controle de Voz Guia (Mid/Side): 50 = 0dB, 0 = -18dB (corta voz central), 100 = +8dB (reforca voz guia)
       if (this.guideVocalFilter) {
         const level = Math.max(0, Math.min(100, this.settings.guideVocalLevel));
         const gainDb = level < 50 ? ((level - 50) / 50) * 18 : ((level - 50) / 50) * 8;
         this.guideVocalFilter.gain.setTargetAtTime(gainDb, now, 0.05);
       }
+
+      // Efeitos vocais (EQ, Compressor, Reverb de palco)
+      this.vocalEqLow?.gain.setTargetAtTime(this.settings.micEqLow, now, 0.04);
+      this.vocalEqMid?.gain.setTargetAtTime(this.settings.micEqMid, now, 0.04);
+      this.vocalEqHigh?.gain.setTargetAtTime(this.settings.micEqHigh, now, 0.04);
+      if (this.vocalComp) {
+        this.vocalComp.ratio.setTargetAtTime(this.settings.micCompressorEnabled ? 4.5 : 1.0, now, 0.04);
+      }
+      const allowReverb = this.settings.notebookMonitorEnabled || this.settings.mobileMonitorEnabled;
+      this.vocalReverbWetGain?.gain.setTargetAtTime(
+        allowReverb ? Math.max(0, Math.min(0.65, this.settings.micReverbWet)) : 0,
+        now,
+        0.05,
+      );
 
       this.notebookGain?.gain.setTargetAtTime(this.settings.notebookMicVolume, now, 0.04);
 
@@ -392,7 +598,9 @@ export class KaraokeAudioEngine {
 
       if (this.fillerPlayer) {
         this.fillerPlayer.setVolume(this.settings.fillerMusicVolume);
-        const videoPlaying = Boolean(this.videoElement && !this.videoElement.paused && !this.videoElement.ended);
+        const videoPlaying = Boolean(
+          this.videoElement && !this.videoElement.paused && !this.videoElement.ended,
+        );
         if (!this.settings.fillerMusicEnabled) {
           this.fillerPlayer.stop();
           this.fillerMusicPlaying = false;
@@ -423,7 +631,7 @@ export class KaraokeAudioEngine {
       return false;
     }
 
-    if (!this.ctx || !this.scoringMixBus || !this.masterCompressor) {
+    if (!this.ctx || !this.scoringMixBus || !this.vocalFxInput) {
       throw new Error('Inicialize o player de áudio antes de ativar o microfone.');
     }
     await this.resume();
@@ -472,6 +680,7 @@ export class KaraokeAudioEngine {
     this.notebookGain.connect(this.notebookAnalyser);
     this.notebookGain.connect(this.scoringMixBus);
 
+    // Caminho de monitor passa por anti-microfonia + efeitos vocais (EQ, Compressor, Reverb)
     this.notebookGain
       .connect(this.notebookHighPass)
       .connect(this.notebookNotch)
@@ -479,7 +688,7 @@ export class KaraokeAudioEngine {
       .connect(this.notebookLimiter)
       .connect(this.notebookMonitorGate)
       .connect(this.notebookMonitorGain)
-      .connect(this.masterCompressor);
+      .connect(this.vocalFxInput);
 
     this.applySettings();
     return true;
@@ -607,9 +816,8 @@ export class KaraokeAudioEngine {
       const maxMicLevel = Math.max(notebookMicLevel, mobileMicLevel);
 
       if (this.notebookMonitorGate) {
-        if (!this.settings.antiFeedback) {
-          this.notebookMonitorGate.gain.setTargetAtTime(1.0, this.ctx.currentTime, 0.02);
-        } else if (notebookMicLevel > 0.09) {
+        const gateThreshold = this.settings.antiFeedback ? this.settings.micNoiseGateThreshold : 0;
+        if (gateThreshold <= 0.01 || notebookMicLevel > gateThreshold) {
           this.notebookMonitorGate.gain.setTargetAtTime(1.0, this.ctx.currentTime, 0.015);
         } else {
           this.notebookMonitorGate.gain.setTargetAtTime(0.0, this.ctx.currentTime, 0.06);
@@ -630,6 +838,12 @@ export class KaraokeAudioEngine {
       let liveScore = 0;
       let liveScore2: number | null = null;
       let inTuneScore = 0;
+      let pitchFeedback: LivePitchFeedback = {
+        noteName: null,
+        centsOff: 0,
+        inTuneScore: 0,
+        isVoiced: false,
+      };
 
       if (
         this.scoringSession1 &&
@@ -650,6 +864,12 @@ export class KaraokeAudioEngine {
             isVoiced = f1.isVoiced;
             liveScore = f1.liveScore;
             inTuneScore = f1.inTuneScore;
+            pitchFeedback = {
+              noteName: f1.noteName,
+              centsOff: f1.centsOff,
+              inTuneScore: f1.inTuneScore,
+              isVoiced: f1.isVoiced,
+            };
           }
           if (a2) {
             a2.getFloatTimeDomainData(this.fftBuf2);
@@ -673,6 +893,12 @@ export class KaraokeAudioEngine {
           isVoiced = frame.isVoiced;
           liveScore = frame.liveScore;
           inTuneScore = frame.inTuneScore;
+          pitchFeedback = {
+            noteName: frame.noteName,
+            centsOff: frame.centsOff,
+            inTuneScore: frame.inTuneScore,
+            isVoiced: frame.isVoiced,
+          };
         }
       }
 
@@ -683,10 +909,12 @@ export class KaraokeAudioEngine {
         autoDuckingActive: this.autoDuckingActive,
         audioSuspended,
         fillerMusicPlaying: this.fillerMusicPlaying,
+        isRecording: this.isRecordingActive(),
         isVoiced,
         liveScore,
         liveScore2,
         inTuneScore,
+        pitchFeedback,
       });
     }, 100);
   }
@@ -695,6 +923,9 @@ export class KaraokeAudioEngine {
     if (this.meterTimer !== null) {
       window.clearInterval(this.meterTimer);
       this.meterTimer = null;
+    }
+    if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+      this.mediaRecorder.stop();
     }
     this.fillerPlayer?.dispose();
     this.notebookStream?.getTracks().forEach((t) => t.stop());
@@ -710,7 +941,10 @@ export class KaraokeAudioEngine {
 
 export function combineDuetScores(s1: ScoreBreakdown, s2: ScoreBreakdown): ScoreBreakdown {
   const avg = (a: number, b: number) => Math.round(((a + b) / 2) * 10) / 10;
-  const harmonyBonus = s1.total >= 60 && s2.total >= 60 ? Math.min(3, Math.max(0, 3 - Math.abs(s1.total - s2.total) * 0.1)) : 0;
+  const harmonyBonus =
+    s1.total >= 60 && s2.total >= 60
+      ? Math.min(3, Math.max(0, 3 - Math.abs(s1.total - s2.total) * 0.1))
+      : 0;
   const total = Math.round(Math.min(100, (s1.total + s2.total) / 2 + harmonyBonus) * 10) / 10;
   const grade: ScoreBreakdown['grade'] =
     total >= 90 ? 'S' : total >= 80 ? 'A' : total >= 68 ? 'B' : total >= 52 ? 'C' : 'D';

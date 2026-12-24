@@ -10,7 +10,7 @@ export class KaraokeWsClient {
   private connectionListeners = new Set<(connected: boolean) => void>();
 
   constructor(
-    private readonly role: 'host' | 'mobile',
+    private readonly role: 'host' | 'mobile' | 'tv',
     public readonly peerId: string,
     private userInfo: { userId?: string; userName?: string } = {},
   ) {}
