@@ -2,12 +2,14 @@ import React from 'react';
 import {
   Activity,
   AudioLines,
+  BookOpen,
   Gauge,
   Headphones,
   Mic,
   MicOff,
   Music,
   Radio,
+  RefreshCw,
   ShieldAlert,
   Sliders,
   Smartphone,
@@ -16,16 +18,20 @@ import {
   Wand2,
 } from 'lucide-react';
 import type { ConnectedMobileMic, SongAnalysis } from '../../../shared/types';
-import type { LiveMeters, MixerSettings } from '../audio/audioEngine';
+import type { AudioInputDeviceOption, LiveMeters, MixerSettings } from '../audio/audioEngine';
 
 interface MixerAndSyncPanelProps {
   settings: MixerSettings;
   meters: LiveMeters;
   notebookMicEnabled: boolean;
+  audioInputDevices: AudioInputDeviceOption[];
+  selectedMicDeviceId: string;
   connectedMics: ConnectedMobileMic[];
   analysis: SongAnalysis | null;
   onChangeSettings: (patch: Partial<MixerSettings>) => void;
   onToggleNotebookMic: () => void;
+  onSelectMicDevice: (deviceId: string) => void;
+  onRefreshMicDevices: () => void;
   onNudgeVideoSync: (deltaMs: number) => void;
   onPlaySyncBeep: () => void;
   onResumeAudio: () => void;
@@ -47,14 +53,20 @@ export function MixerAndSyncPanel({
   settings,
   meters,
   notebookMicEnabled,
+  audioInputDevices,
+  selectedMicDeviceId,
   connectedMics,
   analysis,
   onChangeSettings,
   onToggleNotebookMic,
+  onSelectMicDevice,
+  onRefreshMicDevices,
   onNudgeVideoSync,
   onPlaySyncBeep,
   onResumeAudio,
 }: MixerAndSyncPanelProps) {
+  const selectedDevice = audioInputDevices.find((d) => d.deviceId === selectedMicDeviceId) ?? null;
+  const hasDetectedVirtualMic = audioInputDevices.some((d) => d.isVirtualMic);
   return (
     <section className="rounded-2xl border border-slate-800 bg-slate-900/75 p-4 backdrop-blur">
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -162,7 +174,7 @@ export function MixerAndSyncPanel({
           )}
         </div>
 
-        {/* Canal 2: Microfone do Notebook */}
+        {/* Canal 2: Microfone do Notebook / AudioRelay */}
         <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
           <div className="mb-1.5 flex items-center justify-between text-xs">
             <span className="flex items-center gap-1.5 font-medium text-slate-200">
@@ -171,7 +183,7 @@ export function MixerAndSyncPanel({
               ) : (
                 <MicOff className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
               )}
-              Mic Notebook
+              Mic PC / AudioRelay
             </span>
             <button
               type="button"
@@ -185,9 +197,47 @@ export function MixerAndSyncPanel({
               {notebookMicEnabled ? 'Ligado' : 'Ativar'}
             </button>
           </div>
+
+          {/* Seletor de entrada (Microfone Interno, USB, AudioRelay, VB-CABLE, BlackHole) */}
+          <div className="mb-2 flex items-center gap-1">
+            <select
+              aria-label="Selecionar dispositivo de microfone (incluindo AudioRelay)"
+              value={selectedMicDeviceId}
+              onChange={(e) => onSelectMicDevice(e.target.value)}
+              className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-2 py-1 text-[11px] text-slate-200 focus:border-emerald-500 focus:outline-none"
+            >
+              <option value="default">Microfone padrão do sistema</option>
+              {audioInputDevices.map((dev) => (
+                <option key={dev.deviceId} value={dev.deviceId}>
+                  {dev.isVirtualMic ? `📱 ${dev.label} (Virtual)` : dev.label}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={onRefreshMicDevices}
+              title="Atualizar lista de microfones (detectar AudioRelay)"
+              aria-label="Atualizar lista de microfones"
+              className="rounded-lg border border-slate-700 bg-slate-900 p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+            >
+              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+
+          {selectedDevice?.isVirtualMic && (
+            <p className="mb-1.5 rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+              📱 AudioRelay / Microfone virtual ativo (modo canto limpo)
+            </p>
+          )}
+          {!selectedDevice?.isVirtualMic && hasDetectedVirtualMic && (
+            <p className="mb-1.5 text-[10px] text-cyan-300">
+              AudioRelay / Virtual detectado! Selecione acima.
+            </p>
+          )}
+
           <input
             type="range"
-            aria-label="Volume do microfone do notebook"
+            aria-label="Volume do microfone do notebook ou AudioRelay"
             min={0}
             max={200}
             value={Math.round(settings.notebookMicVolume * 100)}
@@ -195,19 +245,28 @@ export function MixerAndSyncPanel({
             className="mb-2 w-full accent-emerald-500"
           />
           <LevelBar value={meters.notebookMicLevel} colorClass="bg-emerald-400" />
-          <label className="mt-2 flex items-center gap-1.5 text-[11px] text-slate-400">
-            <input
-              type="checkbox"
-              checked={settings.notebookMonitorEnabled}
-              onChange={(e) => onChangeSettings({ notebookMonitorEnabled: e.target.checked })}
-              className="accent-emerald-500"
-            />
-            <Headphones className="h-3 w-3" aria-hidden="true" />
-            <span>Sair nas caixas ao vivo</span>
-          </label>
+          <div className="mt-2 flex items-center justify-between gap-2">
+            <label className="flex items-center gap-1.5 text-[11px] text-slate-400">
+              <input
+                type="checkbox"
+                checked={settings.notebookMonitorEnabled}
+                onChange={(e) => onChangeSettings({ notebookMonitorEnabled: e.target.checked })}
+                className="accent-emerald-500"
+              />
+              <Headphones className="h-3 w-3" aria-hidden="true" />
+              <span>Sair nas caixas</span>
+            </label>
+            <a
+              href="/tutorial#audiorelay"
+              className="inline-flex items-center gap-1 text-[10px] font-semibold text-cyan-300 hover:underline"
+            >
+              <BookOpen className="h-3 w-3" aria-hidden="true" />
+              Guia AudioRelay
+            </a>
+          </div>
           <p className="mt-1 text-[10px] leading-snug text-slate-500">
             {settings.notebookMonitorEnabled
-              ? 'Anti-microfonia ativo. Use caixa afastada ou fone se houver eco.'
+              ? 'Anti-microfonia ativo. Use caixa afastada ou AudioRelay/fone.'
               : 'Retorno desligado: pontua normalmente sem risco de microfonia.'}
           </p>
         </div>

@@ -21,13 +21,14 @@ Todas as **3 fases planejadas (MVP, Fase 2 e Fase 3)** estão implementadas: mix
   - [2. Pesquisa no YouTube, histórico, favoritos e Cache Offline](#2-pesquisa-no-youtube-histórico-favoritos-e-cache-offline)
   - [3. Conectar smartphones por QR Code (HTTPS local)](#3-conectar-smartphones-por-qr-code-https-local)
   - [4. Smartphone: Microfone estilo WhatsApp, Reações e Nota da Plateia](#4-smartphone-microfone-estilo-whatsapp-reações-e-nota-da-plateia)
-  - [5. Mixer, Efeitos no Mic, Tom, Tempo, Voz Guia, Sync e Anti-Microfonia](#5-mixer-efeitos-no-mic-tom-tempo-voz-guia-sync-e-anti-microfonia)
-  - [6. Remoção Vocal (IA / DSP) e Pular Introdução](#6-remoção-vocal-ia--dsp-e-pular-introdução)
-  - [7. Modo Tela Dupla (TV + Painel do Anfitrião)](#7-modo-tela-dupla-tv--painel-do-anfitrião)
-  - [8. Modo Dueto (2+ microfones) e Roleta / Modo Desafio](#8-modo-dueto-2-microfones-e-roleta--modo-desafio)
-  - [9. Uso com caixa Bluetooth com microfone próprio](#9-uso-com-caixa-bluetooth-com-microfone-próprio)
-  - [10. Fila justa, troca de cantor e controle Admin](#10-fila-justa-troca-de-cantor-e-controle-admin)
-  - [11. Mini campeonatos e Sistema de Notas Confiável](#11-mini-campeonatos-e-sistema-de-notas-confiável)
+  - [5. Usar o AudioRelay (Android como microfone nativo em Linux, Windows e macOS)](#5-usar-o-audiorelay-android-como-microfone-nativo-em-linux-windows-e-macos)
+  - [6. Mixer, Efeitos no Mic, Tom, Tempo, Voz Guia, Sync e Anti-Microfonia](#6-mixer-efeitos-no-mic-tom-tempo-voz-guia-sync-e-anti-microfonia)
+  - [7. Remoção Vocal (IA / DSP) e Pular Introdução](#7-remoção-vocal-ia--dsp-e-pular-introdução)
+  - [8. Modo Tela Dupla (TV + Painel do Anfitrião)](#8-modo-tela-dupla-tv--painel-do-anfitrião)
+  - [9. Modo Dueto (2+ microfones) e Roleta / Modo Desafio](#9-modo-dueto-2-microfones-e-roleta--modo-desafio)
+  - [10. Uso com caixa Bluetooth com microfone próprio](#10-uso-com-caixa-bluetooth-com-microfone-próprio)
+  - [11. Fila justa, troca de cantor e controle Admin](#11-fila-justa-troca-de-cantor-e-controle-admin)
+  - [12. Mini campeonatos e Sistema de Notas Confiável](#12-mini-campeonatos-e-sistema-de-notas-confiável)
 - [Arquitetura do projeto](#arquitetura-do-projeto)
 - [Comandos de desenvolvimento](#comandos-de-desenvolvimento)
 - [Solução de problemas](#solução-de-problemas)
@@ -126,7 +127,49 @@ Na primeira execução, o inicializador instala dependências, prepara `ffmpeg`/
 3. Use o preset **Modo Canto** (mantém a supressão de ruído desligada para o celular não cortar notas longas) ou **Voz Pura (Cru)**.
 4. Quando houver música no palco, use os botões de **Reações ao vivo na TV** (`👏`, `🔥`, `🎉`, `❤️`, `🎤`, `😂`) e dê de **1 a 5 estrelas** em **Nota da Plateia**.
 
-### 5. Mixer, Efeitos no Mic, Tom, Tempo, Voz Guia, Sync e Anti-Microfonia
+### 5. Usar o AudioRelay (Android como microfone nativo em Linux, Windows e macOS)
+
+Se você preferir usar um aplicativo nativo no Android (com latência ultrabaixa via Wi-Fi ou USB Tethering e sem risco de o navegador móvel suspender o microfone), o **Karaokê Interativo** possui integração direta com o **AudioRelay** por meio do seletor de microfone no Mixer.
+
+#### Passo 1 — Instalar o AudioRelay no Android e no computador
+1. No **Android**, instale o **AudioRelay** pela Google Play Store (ou em https://audiorelay.net).
+2. No **computador**, baixe e instale o cliente desktop oficial em https://audiorelay.net (disponível para **Linux**, **Windows** e **macOS**).
+3. Conecte celular e computador na **mesma rede Wi-Fi** (prefira 5 GHz). Para latência ainda menor e zero quedas, conecte por **cabo USB** e ative **Tethering USB (Vínculo USB)** nas configurações de rede do Android.
+
+#### Passo 2 — Configurar o microfone virtual (por sistema operacional)
+
+- **Linux (Ubuntu, Fedora, Arch, Debian — PipeWire / PulseAudio):**
+  1. Execute os dois comandos abaixo no terminal para criar um microfone virtual reconhecido imediatamente pelos navegadores:
+     ```bash
+     pactl load-module module-null-sink sink_name=audiorelay-virtual-mic-sink sink_properties=device.description=AudioRelay-Sink
+     pactl load-module module-remap-source master=audiorelay-virtual-mic-sink.monitor source_name=audiorelay-virtual-mic source_properties=device.description=AudioRelay-Virtual-Mic
+     ```
+  2. Abra o **AudioRelay** no computador, vá na aba **Player** e escolha **AudioRelay-Sink** como dispositivo de saída (*Audio device*).
+  3. O microfone **AudioRelay-Virtual-Mic** aparecerá automaticamente no seletor do Karaokê Interativo.
+
+- **Windows (10 e 11 — usando VB-CABLE):**
+  1. Baixe e instale o driver virtual gratuito **VB-CABLE** em https://vb-audio.com/Cable/ (reinicie o PC se solicitado).
+  2. Abra o **AudioRelay** no computador, vá na aba **Player** e selecione **CABLE Input (VB-Audio Virtual Cable)** como dispositivo de saída.
+  3. O áudio aparecerá como microfone **CABLE Output** no Windows e no seletor do Karaokê Interativo.
+
+- **macOS (Apple Silicon e Intel — usando BlackHole):**
+  1. Instale o driver virtual gratuito **BlackHole 2ch** (`brew install blackhole-2ch` ou https://existential.audio/blackhole/).
+  2. Abra o **AudioRelay** no Mac, vá na aba **Player** e selecione **BlackHole 2ch** como saída de áudio.
+  3. O áudio aparecerá como entrada **BlackHole 2ch** no seletor do Karaokê Interativo.
+
+#### Passo 3 — Iniciar a transmissão do microfone no celular
+1. Abra o **AudioRelay** no Android e vá na aba **Server (Servidor)**.
+2. Toque em **Microphone (Microfone)** como fonte de áudio.
+3. **Dica para karaokê:** nas configurações do AudioRelay no Android, prefira o modo de captura **Default / Raw** em vez de *Voice communication* para evitar que o celular corte notas musicais longas.
+4. No **AudioRelay do computador** (aba **Player**), clique no seu smartphone listado para conectar.
+
+#### Passo 4 — Selecionar o AudioRelay dentro do Karaokê Interativo
+1. No computador, vá ao painel **Mixer de Áudio, Tom & Sync**.
+2. No card **Mic PC / AudioRelay**, clique em **Ativar** (para o navegador listar os nomes dos dispositivos) e escolha **AudioRelay-Virtual-Mic** (Linux), **CABLE Output** (Windows) ou **BlackHole 2ch** (macOS) no menu suspenso.
+3. O sistema detecta o dispositivo virtual automaticamente, exibe o selo **AudioRelay / Virtual** e ativa o modo de captura limpo para canto.
+4. Marque **Sair nas caixas** se quiser ouvir a voz ao vivo com Reverb, Equalizador e Compressor nas caixas do computador (mantenha o celular afastado das caixas para evitar eco).
+
+### 6. Mixer, Efeitos no Mic, Tom, Tempo, Voz Guia, Sync e Anti-Microfonia
 - **Mixer Automático:** reduz suavemente a música (`-3,2 dB`) enquanto detecta voz ativa.
 - **Normalizar Volume:** nivela automaticamente o ganho dos vídeos do YouTube em torno de `-14 LUFS`.
 - **Som Ambiente:** liga ou desliga a música lounge gerada localmente nos intervalos entre apresentações.
@@ -134,31 +177,31 @@ Na primeira execução, o inicializador instala dependências, prepara `ffmpeg`/
 - **Efeitos no Microfone:** expanda o painel de efeitos para escolher presets (**Limpo**, **Palco / Show**, **Estúdio Quente**) ou ajustar Reverb, EQ Grave/Médio/Agudo, Compressor, Gate de Ruído e Sons de Reações.
 - **Anti-Microfonia:** mantenha ativado ao usar o microfone do notebook. Se usar os alto-falantes internos do próprio notebook, deixe **Sair nas caixas ao vivo** desmarcado no canal **Mic Notebook** (ele pontua normalmente sem risco de microfonia).
 
-### 6. Remoção Vocal (IA / DSP) e Pular Introdução
+### 7. Remoção Vocal (IA / DSP) e Pular Introdução
 - **Remover Voz:** se o vídeo escolhido no YouTube tiver voz original, clique em **Remover Voz** na barra do palco. O servidor gera uma faixa instrumental (usando Demucs IA se instalado ou fallback FFmpeg DSP em poucos segundos) e alterna o player sem perder a posição da música.
 - **Pular Intro / Encerrar & Nota:** clique em **Pular Intro** para saltar automaticamente introduções silenciosas detectadas na análise DSP, ou em **Encerrar & Nota** para encerrar finais vazios e calcular a nota imediatamente.
 
-### 7. Modo Tela Dupla (TV + Painel do Anfitrião)
+### 8. Modo Tela Dupla (TV + Painel do Anfitrião)
 1. Arraste uma nova janela do navegador para a TV/segundo monitor ou clique em **Tela TV** no topo da interface do computador (abre `/tv`).
 2. Na janela da TV, clique no ícone de tela cheia no canto inferior direito.
 3. A TV exibe o vídeo sincronizado (mudo, para o som sair limpo apenas pelo mixer do notebook), a barra de afinação em tempo real, reações da plateia, próximo cantor, QR Code e placar final.
 
-### 8. Modo Dueto (2+ microfones) e Roleta / Modo Desafio
+### 9. Modo Dueto (2+ microfones) e Roleta / Modo Desafio
 - **Modo Dueto:** selecione um segundo cantor no seletor **Dueto** (na busca, no palco ou no smartphone). Com 2 smartphones (ou notebook + smartphone), cada cantor é avaliado em seu próprio canal, gerando **Nota da Dupla** + notas individuais no ranking.
 - **Roleta / Modo Desafio:** clique em **Roleta** no topo do computador, escolha se deseja incluir modificadores surpresa (tom/velocidade), gire e clique em **Aceitar Desafio**.
 
-### 9. Uso com caixa Bluetooth com microfone próprio
+### 10. Uso com caixa Bluetooth com microfone próprio
 Como o Bluetooth A2DP é unidirecional (envia áudio para a caixa, mas não traz o microfone embutido da caixa de volta ao notebook):
 1. **Captação ambiente (sem cabos):** ligue o **Mic Notebook** (ou um smartphone perto do cantor) com **Sair nas caixas ao vivo DESMARCADO** — a voz sai pela caixa Bluetooth e o microfone local capta apenas para pontuar, sem microfonia.
 2. **Saída de linha (`LINE OUT`):** conecte a saída de linha da caixa/mesa à entrada de áudio/interface USB do notebook com retorno desmarcado.
 3. **Microfone USB/Smartphone no PC (maior precisão):** a voz entra isolada no notebook antes de sair na caixa Bluetooth (ajuste o slider de **Sync** se notar atraso do Bluetooth).
 
-### 10. Fila justa, troca de cantor e controle Admin
+### 11. Fila justa, troca de cantor e controle Admin
 - A fila aplica **rotação justa** automaticamente.
 - Troque quem canta no palco ou na fila a qualquer momento pelo seletor **Cantor**.
 - Admins podem **Subir**, **Descer**, **Colocar no topo**, **Remover**, **Iniciar/Pausar**, **Reiniciar**, **Dar Nota** e **Pular** pelo computador ou smartphone.
 
-### 11. Mini campeonatos e Sistema de Notas Confiável
+### 12. Mini campeonatos e Sistema de Notas Confiável
 - Crie torneios de **Pontos Corridos** ou **Mata-Mata** em **Mini Campeonato**. Enquanto houver campeonato ativo, toda apresentação concluída por um participante pontua automaticamente na tabela.
 - O detector de pitch **YIN** avalia: **Afinação na Escala (40%)**, **Estabilidade Vocal (25%)**, **Sincronia & Presença (20%)** e **Dinâmica & Controle (15%)**. Quando **Plateia** estiver marcado e houver votos, a nota final combina 75% nota técnica + 25% média da plateia.
 

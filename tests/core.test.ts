@@ -539,6 +539,15 @@ describe('Integração HTTP do servidor', () => {
 
       const vrRes = await fetch(`${base}/api/songs/testvid1234/vocal-removal`);
       expect(vrRes.status).toBe(200);
+
+      // Tutorial integrado (README.md com secao AudioRelay para todas plataformas)
+      const docRes = await fetch(`${base}/api/docs/readme`);
+      expect(docRes.status).toBe(200);
+      const doc = (await docRes.json()) as { markdown: string };
+      expect(doc.markdown).toContain('AudioRelay');
+      expect(doc.markdown).toContain('Linux');
+      expect(doc.markdown).toContain('Windows');
+      expect(doc.markdown).toContain('macOS');
     } finally {
       await srv.close();
     }

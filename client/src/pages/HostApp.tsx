@@ -3,6 +3,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpToLine,
+  BookOpen,
   CheckCircle2,
   Circle,
   Dices,
@@ -38,6 +39,7 @@ import type {
 import {
   DEFAULT_MIXER_SETTINGS,
   KaraokeAudioEngine,
+  type AudioInputDeviceOption,
   type LiveMeters,
   type MixerSettings,
 } from '../audio/audioEngine';
@@ -132,6 +134,10 @@ export function HostApp() {
   const [mixerSettings, setMixerSettings] = useState<MixerSettings>(DEFAULT_MIXER_SETTINGS);
   const [meters, setMeters] = useState<LiveMeters>(EMPTY_METERS);
   const [notebookMicEnabled, setNotebookMicEnabled] = useState(false);
+  const [audioInputDevices, setAudioInputDevices] = useState<AudioInputDeviceOption[]>([]);
+  const [selectedMicDeviceId, setSelectedMicDeviceId] = useState<string>(
+    () => window.localStorage.getItem('karaoke_selected_mic_device') || 'default',
+  );
 
   const [preparedSong, setPreparedSong] = useState<{
     videoId: string;
@@ -178,9 +184,23 @@ export function HostApp() {
     setSelectedUserId((prev) => prev ?? fetchedUsers[0]?.id ?? null);
   }, []);
 
+  const refreshMicDevices = useCallback(async () => {
+    const list = await KaraokeAudioEngine.listAudioInputDevices().catch(() => []);
+    setAudioInputDevices(list);
+    return list;
+  }, []);
+
   useEffect(() => {
     void refreshData();
-  }, [refreshData]);
+    void refreshMicDevices();
+    const mediaDevices = navigator.mediaDevices;
+    if (!mediaDevices?.addEventListener) return;
+    const onDeviceChange = () => {
+      void refreshMicDevices();
+    };
+    mediaDevices.addEventListener('devicechange', onDeviceChange);
+    return () => mediaDevices.removeEventListener('devicechange', onDeviceChange);
+  }, [refreshData, refreshMicDevices]);
 
   // Desbloqueia AudioContext e elementos <audio> WebRTC no primeiro clique/tecla do usuario
   useEffect(() => {
@@ -453,11 +473,45 @@ export function HostApp() {
     if (!engine || !videoRef.current) return;
     try {
       await engine.init(videoRef.current);
-      const active = await engine.enableNotebookMic(!notebookMicEnabled);
+      const selectedDev = audioInputDevices.find((d) => d.deviceId === selectedMicDeviceId);
+      const active = await engine.enableNotebookMic(
+        !notebookMicEnabled,
+        selectedMicDeviceId,
+        Boolean(selectedDev?.isVirtualMic),
+      );
       setNotebookMicEnabled(active);
-      showToast(active ? '🎤 Microfone do notebook ativado!' : 'Microfone do notebook desligado.');
+      if (active) {
+        // Apos conceder permissao do microfone, re-enumera dispositivos para exibir nomes reais (ex.: AudioRelay)
+        const list = await refreshMicDevices();
+        const virtualFound = list.find((d) => d.isAudioRelay);
+        if (virtualFound && selectedMicDeviceId === 'default') {
+          showToast(`📱 ${virtualFound.label} detectado! Você pode selecioná-lo no Mixer.`);
+          return;
+        }
+      }
+      showToast(active ? '🎤 Microfone ativado!' : 'Microfone desligado.');
     } catch (err) {
       showToast(`Não foi possível acessar o microfone: ${(err as Error).message}`);
+    }
+  };
+
+  const handleSelectMicDevice = async (deviceId: string) => {
+    setSelectedMicDeviceId(deviceId);
+    window.localStorage.setItem('karaoke_selected_mic_device', deviceId);
+    const dev = audioInputDevices.find((d) => d.deviceId === deviceId);
+
+    if (notebookMicEnabled && audioEngineRef.current && videoRef.current) {
+      try {
+        await audioEngineRef.current.init(videoRef.current);
+        await audioEngineRef.current.enableNotebookMic(true, deviceId, Boolean(dev?.isVirtualMic));
+        showToast(
+          dev?.isVirtualMic
+            ? `📱 Microfone trocado para ${dev.label} (modo canto limpo)!`
+            : `🎤 Microfone trocado para ${dev?.label || 'padrão do sistema'}.`,
+        );
+      } catch (err) {
+        showToast(`Erro ao trocar microfone: ${(err as Error).message}`);
+      }
     }
   };
 
@@ -879,6 +933,14 @@ export function HostApp() {
               {room.connectedMics.length} celular(es) conectado(s)
             </span>
 
+            <a
+              href="/tutorial"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+            >
+              <BookOpen className="h-4 w-4 text-fuchsia-400" aria-hidden="true" />
+              Tutorial
+            </a>
+
             <button
               type="button"
               onClick={() => setRouletteOpen(true)}
@@ -1219,10 +1281,14 @@ export function HostApp() {
             settings={mixerSettings}
             meters={meters}
             notebookMicEnabled={notebookMicEnabled}
+            audioInputDevices={audioInputDevices}
+            selectedMicDeviceId={selectedMicDeviceId}
             connectedMics={room.connectedMics}
             analysis={preparedSong?.song?.analysis ?? null}
             onChangeSettings={handleMixerChange}
             onToggleNotebookMic={() => void handleToggleNotebookMic()}
+            onSelectMicDevice={(id) => void handleSelectMicDevice(id)}
+            onRefreshMicDevices={() => void refreshMicDevices()}
             onNudgeVideoSync={handleNudgeVideoSync}
             onPlaySyncBeep={() => audioEngineRef.current?.playSyncBeep()}
             onResumeAudio={() => void audioEngineRef.current?.resume()}

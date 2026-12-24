@@ -5,6 +5,7 @@ import {
   ArrowUp,
   ArrowUpToLine,
   Bell,
+  BookOpen,
   CheckCircle2,
   ListMusic,
   Lock,
@@ -789,6 +790,14 @@ export function MobileApp() {
               {wsConnected ? <Wifi className="h-3 w-3" /> : <WifiOff className="h-3 w-3" />}
               {wsConnected ? `${estimatedTotalLagMs}ms` : 'Off'}
             </span>
+            <a
+              href="/tutorial?from=mobile"
+              className="rounded-lg border border-slate-700 p-1.5 text-slate-300 hover:bg-slate-800"
+              aria-label="Abrir tutorial do Karaokê Interativo"
+              title="Tutorial e guia AudioRelay"
+            >
+              <BookOpen className="h-4 w-4" aria-hidden="true" />
+            </a>
             <button
               type="button"
               onClick={() => setShowRegisterForm((v) => !v)}
@@ -1285,6 +1294,16 @@ export function MobileApp() {
                   className="accent-fuchsia-500"
                 />
               </label>
+
+              <div className="border-t border-slate-800 pt-2 text-[11px] text-slate-400">
+                Quer usar o app nativo <strong>AudioRelay</strong> (USB/Wi-Fi sem cortes)?{' '}
+                <a
+                  href="/tutorial?from=mobile#audiorelay"
+                  className="font-semibold text-emerald-300 underline"
+                >
+                  Ver tutorial completo
+                </a>
+              </div>
             </div>
           </div>
         )}

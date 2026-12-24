@@ -6,7 +6,7 @@ import http from 'node:http';
 import express from 'express';
 import QRCode from 'qrcode';
 import { z } from 'zod';
-import { CLIENT_DIST_DIR, RECORDINGS_DIR, ensureRuntimeDirs } from './config/paths.js';
+import { CLIENT_DIST_DIR, PROJECT_ROOT, RECORDINGS_DIR, ensureRuntimeDirs } from './config/paths.js';
 import { ensureLocalTlsCertificate } from './services/tls.js';
 import { CatalogStore } from './services/catalogStore.js';
 import { KaraokeDatabase } from './services/database.js';
@@ -222,6 +222,20 @@ export async function startKaraokeServer(options?: {
 
   app.get('/api/room', (_req, res) => {
     res.json(hub.getRoomState());
+  });
+
+  app.get('/api/docs/readme', (_req, res) => {
+    const readmePath = path.join(PROJECT_ROOT, 'README.md');
+    if (!fs.existsSync(readmePath)) {
+      res.status(404).json({ error: 'README.md não encontrado.' });
+      return;
+    }
+    const stat = fs.statSync(readmePath);
+    const markdown = fs.readFileSync(readmePath, 'utf-8');
+    res.json({
+      markdown,
+      updatedAt: stat.mtime.toISOString(),
+    });
   });
 
   // ==================== API: USUARIOS (COM WHATSAPP) ====================

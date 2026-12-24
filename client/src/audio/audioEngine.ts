@@ -80,6 +80,17 @@ interface MobilePeerAudio {
   sinkEl: HTMLAudioElement;
 }
 
+export interface AudioInputDeviceOption {
+  deviceId: string;
+  label: string;
+  isVirtualMic: boolean;
+  isAudioRelay: boolean;
+}
+
+const VIRTUAL_MIC_REGEX =
+  /(audiorelay|virtual-?mic|vb-?audio|cable\s*output|blackhole|wo\s*mic|sonobus|droidcam|virtual|loopback)/i;
+const AUDIORELAY_REGEX = /(audiorelay|virtual-?mic|cable\s*output|blackhole)/i;
+
 /**
  * Gera um Impulse Response (IR) estereo de reverb de palco em memoria (sem arquivos externos).
  */
@@ -620,7 +631,27 @@ export class KaraokeAudioEngine {
     }
   }
 
-  public async enableNotebookMic(enabled: boolean): Promise<boolean> {
+  public static async listAudioInputDevices(): Promise<AudioInputDeviceOption[]> {
+    if (!navigator.mediaDevices?.enumerateDevices) return [];
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    return devices
+      .filter((d) => d.kind === 'audioinput')
+      .map((d, idx) => {
+        const label = d.label || `Microfone ${idx + 1}`;
+        return {
+          deviceId: d.deviceId,
+          label,
+          isVirtualMic: VIRTUAL_MIC_REGEX.test(label),
+          isAudioRelay: AUDIORELAY_REGEX.test(label),
+        };
+      });
+  }
+
+  public async enableNotebookMic(
+    enabled: boolean,
+    deviceId?: string,
+    virtualMusicMode = false,
+  ): Promise<boolean> {
     if (!enabled) {
       if (this.notebookStream) {
         this.notebookStream.getTracks().forEach((t) => t.stop());
@@ -636,59 +667,74 @@ export class KaraokeAudioEngine {
     }
     await this.resume();
 
+    // Hot-swap seguro: encerra a captura anterior se estiver trocando de dispositivo (ex.: Interno -> AudioRelay)
+    if (this.notebookStream) {
+      this.notebookStream.getTracks().forEach((t) => t.stop());
+      this.notebookStream = null;
+    }
+    this.notebookSource?.disconnect();
+    this.notebookSource = null;
+
+    const audioConstraints: MediaTrackConstraints = {
+      // Para AudioRelay / microfone virtual musical, evita supressao agressiva para nao cortar notas longas
+      echoCancellation: !virtualMusicMode,
+      noiseSuppression: !virtualMusicMode,
+      autoGainControl: false,
+      ...(deviceId && deviceId !== 'default' ? { deviceId: { exact: deviceId } } : {}),
+    };
+
     this.notebookStream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: false,
-      },
+      audio: audioConstraints,
       video: false,
     });
 
     this.notebookSource = this.ctx.createMediaStreamSource(this.notebookStream);
-    this.notebookGain = this.ctx.createGain();
-    this.notebookAnalyser = this.ctx.createAnalyser();
-    this.notebookAnalyser.fftSize = 2048;
 
-    this.notebookHighPass = this.ctx.createBiquadFilter();
-    this.notebookHighPass.type = 'highpass';
-    this.notebookHighPass.frequency.value = 140;
+    if (!this.notebookGain) {
+      this.notebookGain = this.ctx.createGain();
+      this.notebookAnalyser = this.ctx.createAnalyser();
+      this.notebookAnalyser.fftSize = 2048;
 
-    this.notebookNotch = this.ctx.createBiquadFilter();
-    this.notebookNotch.type = 'peaking';
-    this.notebookNotch.frequency.value = 3100;
-    this.notebookNotch.Q.value = 1.6;
-    this.notebookNotch.gain.value = -6.5;
+      this.notebookHighPass = this.ctx.createBiquadFilter();
+      this.notebookHighPass.type = 'highpass';
+      this.notebookHighPass.frequency.value = 140;
 
-    this.notebookLowPass = this.ctx.createBiquadFilter();
-    this.notebookLowPass.type = 'lowpass';
-    this.notebookLowPass.frequency.value = 5800;
+      this.notebookNotch = this.ctx.createBiquadFilter();
+      this.notebookNotch.type = 'peaking';
+      this.notebookNotch.frequency.value = 3100;
+      this.notebookNotch.Q.value = 1.6;
+      this.notebookNotch.gain.value = -6.5;
 
-    this.notebookLimiter = this.ctx.createDynamicsCompressor();
-    this.notebookLimiter.threshold.value = -14;
-    this.notebookLimiter.knee.value = 6;
-    this.notebookLimiter.ratio.value = 12;
-    this.notebookLimiter.attack.value = 0.002;
-    this.notebookLimiter.release.value = 0.1;
+      this.notebookLowPass = this.ctx.createBiquadFilter();
+      this.notebookLowPass.type = 'lowpass';
+      this.notebookLowPass.frequency.value = 5800;
 
-    this.notebookMonitorGate = this.ctx.createGain();
-    this.notebookMonitorGate.gain.value = 0;
+      this.notebookLimiter = this.ctx.createDynamicsCompressor();
+      this.notebookLimiter.threshold.value = -14;
+      this.notebookLimiter.knee.value = 6;
+      this.notebookLimiter.ratio.value = 12;
+      this.notebookLimiter.attack.value = 0.002;
+      this.notebookLimiter.release.value = 0.1;
 
-    this.notebookMonitorGain = this.ctx.createGain();
+      this.notebookMonitorGate = this.ctx.createGain();
+      this.notebookMonitorGate.gain.value = 0;
+
+      this.notebookMonitorGain = this.ctx.createGain();
+
+      this.notebookGain.connect(this.notebookAnalyser);
+      this.notebookGain.connect(this.scoringMixBus);
+
+      this.notebookGain
+        .connect(this.notebookHighPass)
+        .connect(this.notebookNotch)
+        .connect(this.notebookLowPass)
+        .connect(this.notebookLimiter)
+        .connect(this.notebookMonitorGate)
+        .connect(this.notebookMonitorGain)
+        .connect(this.vocalFxInput);
+    }
 
     this.notebookSource.connect(this.notebookGain);
-    this.notebookGain.connect(this.notebookAnalyser);
-    this.notebookGain.connect(this.scoringMixBus);
-
-    // Caminho de monitor passa por anti-microfonia + efeitos vocais (EQ, Compressor, Reverb)
-    this.notebookGain
-      .connect(this.notebookHighPass)
-      .connect(this.notebookNotch)
-      .connect(this.notebookLowPass)
-      .connect(this.notebookLimiter)
-      .connect(this.notebookMonitorGate)
-      .connect(this.notebookMonitorGain)
-      .connect(this.vocalFxInput);
 
     this.applySettings();
     return true;

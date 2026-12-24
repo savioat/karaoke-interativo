@@ -36,6 +36,7 @@ async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
 export const api = {
   getInfo: () => requestJson<ServerNetworkInfo>('/api/info'),
   getRoomState: () => requestJson<RoomStateSnapshot>('/api/room'),
+  getReadmeDoc: () => requestJson<{ markdown: string; updatedAt: string }>('/api/docs/readme'),
 
   // Usuarios
   listUsers: () => requestJson<UserProfile[]>('/api/users'),
