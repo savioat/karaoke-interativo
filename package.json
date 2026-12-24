@@ -2,6 +2,11 @@
   "name": "karaoke-interativo",
   "version": "1.0.0",
   "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/savioat/karaoke-interativo.git"
+  },
   "description": "Software de karaokê interativo com YouTube, microfone via smartphone na rede local, mixer automático, notas confiáveis e mini campeonatos",
   "type": "module",
   "scripts": {

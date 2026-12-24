@@ -7,5 +7,20 @@ Thumbs.db
 .env
 .env.local
 
-# O catalogo de musicas analisadas (catalog/songs/*.json) DEVE ser versionado no Git.
-# Arquivos de midia/audio baixados ficam apenas em .runtime/cache/ (ignorados acima).
+# Protecao contra versionamento acidental de midia protegida, dados pessoais e chaves privadas
+*.mp4
+*.mp3
+*.webm
+*.mkv
+*.wav
+*.ogg
+*.m4a
+*.sqlite
+*.sqlite-journal
+*.db
+*.key
+*.crt
+*.pem
+
+# O catalogo de metadados e metricas DSP (catalog/songs/*.json) DEVE ser versionado no Git.
+# Ele contem apenas IDs/links publicos e estatisticas matematicas (sem audio, video, letras ou PII).
