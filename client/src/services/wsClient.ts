@@ -30,13 +30,18 @@ export class KaraokeWsClient {
 
   public connect(): void {
     this.closedManually = false;
+    if (this.reconnectTimer !== null) {
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const url = `${protocol}//${window.location.host}/ws`;
     const ws = new WebSocket(url);
     this.ws = ws;
 
     ws.onopen = () => {
-      this.connectionListeners.forEach((cb) => cb(true));
+      if (this.ws !== ws) return;
+      // Registra antes de avisar os ouvintes, para o servidor ja conhecer este peer
       this.send({
         type: 'register',
         role: this.role,
@@ -44,9 +49,11 @@ export class KaraokeWsClient {
         userId: this.userInfo.userId,
         userName: this.userInfo.userName,
       });
+      this.connectionListeners.forEach((cb) => cb(true));
     };
 
     ws.onmessage = (event) => {
+      if (this.ws !== ws) return;
       try {
         const msg = JSON.parse(String(event.data)) as WsMessage;
         this.listeners.forEach((cb) => cb(msg));
@@ -56,6 +63,9 @@ export class KaraokeWsClient {
     };
 
     ws.onclose = () => {
+      // Um socket antigo (ja substituido) nao pode derrubar nem reagendar a conexao atual
+      if (this.ws !== ws) return;
+      this.ws = null;
       this.connectionListeners.forEach((cb) => cb(false));
       if (!this.closedManually) {
         this.reconnectTimer = window.setTimeout(() => this.connect(), 1800);
@@ -65,6 +75,29 @@ export class KaraokeWsClient {
     ws.onerror = () => {
       ws.close();
     };
+  }
+
+  /**
+   * Descarta o socket atual e abre outro imediatamente. Usado quando o socket parece
+   * "zumbi" (celular voltou do bloqueio de tela e a conexao TCP morreu sem evento close).
+   */
+  public reconnectNow(): void {
+    if (this.closedManually) return;
+    const old = this.ws;
+    this.ws = null;
+    if (old) {
+      this.connectionListeners.forEach((cb) => cb(false));
+      try {
+        old.close();
+      } catch {
+        // Socket ja encerrado
+      }
+    }
+    this.connect();
+  }
+
+  public isOpen(): boolean {
+    return this.ws !== null && this.ws.readyState === WebSocket.OPEN;
   }
 
   public send(msg: WsMessage): void {
@@ -89,7 +122,8 @@ export class KaraokeWsClient {
       window.clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    this.ws?.close();
+    const ws = this.ws;
     this.ws = null;
+    ws?.close();
   }
 }

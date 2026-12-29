@@ -123,7 +123,7 @@ Na primeira execução, o inicializador instala dependências, prepara `ffmpeg`/
 
 ### 4. Smartphone: Microfone estilo WhatsApp, Reações e Nota da Plateia
 1. Na aba **Microfone**, toque em **Conectar Microfone** para deixar o canal WebRTC pronto em *standby*.
-2. **Segure o botão para cantar** (estilo áudio do WhatsApp, abertura em 0 ms) e solte nas pausas para zerar ruído, ou toque em **Travar Ligado** para cantar sem segurar o dedo.
+2. Toque em **Conectar Microfone**: ele já fica **ligado sem precisar segurar**. Toque no botão para silenciar nas pausas e toque de novo para religar. Se preferir, **mantenha o botão pressionado** para transmitir só enquanto segura (estilo áudio do WhatsApp). Mantenha a tela do celular ligada enquanto canta — se a tela bloquear, o sistema corta o microfone.
 3. Use o preset **Modo Canto** (mantém a supressão de ruído desligada para o celular não cortar notas longas) ou **Voz Pura (Cru)**.
 4. Quando houver música no palco, use os botões de **Reações ao vivo na TV** (`👏`, `🔥`, `🎉`, `❤️`, `🎤`, `😂`) e dê de **1 a 5 estrelas** em **Nota da Plateia**.
 

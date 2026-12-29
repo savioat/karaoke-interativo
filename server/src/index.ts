@@ -2,12 +2,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import https from 'node:https';
+import { pipeline } from 'node:stream';
 import http from 'node:http';
 import express from 'express';
 import QRCode from 'qrcode';
 import { z } from 'zod';
 import { CLIENT_DIST_DIR, PROJECT_ROOT, RECORDINGS_DIR, ensureRuntimeDirs } from './config/paths.js';
-import { ensureLocalTlsCertificate } from './services/tls.js';
+import { ensureLocalTlsCertificate, getLocalNetworkIp } from './services/tls.js';
 import { CatalogStore } from './services/catalogStore.js';
 import { KaraokeDatabase } from './services/database.js';
 import { QueueManager } from './services/queueManager.js';
@@ -25,6 +26,8 @@ export interface ServerInstance {
   localIp: string;
   close: () => Promise<void>;
 }
+
+const VIDEO_ID_REGEX = /^[A-Za-z0-9_-]{5,32}$/;
 
 const createUserSchema = z.object({
   name: z.string().min(1).max(60),
@@ -90,7 +93,7 @@ const recordingUploadSchema = z.object({
 const updateUserSchema = createUserSchema.partial();
 
 const enqueueSchema = z.object({
-  videoId: z.string().min(5).max(32),
+  videoId: z.string().regex(VIDEO_ID_REGEX),
   url: z.string().optional(),
   title: z.string().min(1).max(200),
   artist: z.string().max(150).optional(),
@@ -133,6 +136,30 @@ const createChampionshipSchema = z.object({
   participantIds: z.array(z.string().min(1)).min(2),
 });
 
+/**
+ * Interpreta o cabecalho Range ("bytes=inicio-fim", "bytes=inicio-" ou "bytes=-sufixo").
+ * Retorna null quando nao ha range valido a aplicar e 'unsatisfiable' quando esta fora do arquivo.
+ */
+export function parseByteRange(
+  header: string | undefined,
+  fileSize: number,
+): { start: number; end: number } | 'unsatisfiable' | null {
+  if (!header) return null;
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
+  if (!match || (match[1] === '' && match[2] === '')) return null;
+  if (fileSize === 0) return 'unsatisfiable';
+
+  if (match[1] === '') {
+    const suffix = Number(match[2]);
+    if (suffix === 0) return 'unsatisfiable';
+    return { start: Math.max(0, fileSize - suffix), end: fileSize - 1 };
+  }
+  const start = Number(match[1]);
+  const end = match[2] === '' ? fileSize - 1 : Math.min(Number(match[2]), fileSize - 1);
+  if (start >= fileSize || start > end) return 'unsatisfiable';
+  return { start, end };
+}
+
 export async function startKaraokeServer(options?: {
   port?: number;
   useHttps?: boolean;
@@ -155,6 +182,16 @@ export async function startKaraokeServer(options?: {
   const app = express();
   app.use(express.json({ limit: '25mb' }));
 
+  // IDs do YouTube tem 11 caracteres [A-Za-z0-9_-]. Um ID fora do padrao era "limpo" em silencio
+  // e podia sobrescrever a entrada de outra musica no catalogo.
+  app.param('videoId', (_req, res, next, value) => {
+    if (!VIDEO_ID_REGEX.test(String(value))) {
+      res.status(400).json({ error: 'ID de vídeo inválido.' });
+      return;
+    }
+    next();
+  });
+
   // Servir servidor HTTP ou HTTPS local automatico
   let server: https.Server | http.Server;
   let localIp = '127.0.0.1';
@@ -167,6 +204,8 @@ export async function startKaraokeServer(options?: {
     server = https.createServer({ key: tls.key, cert: tls.cert }, app);
   } else {
     protocol = 'http';
+    // Sem isso o QR Code do modo HTTP apontava para 127.0.0.1 (o proprio celular)
+    localIp = getLocalNetworkIp();
     server = http.createServer(app);
   }
 
@@ -462,30 +501,32 @@ export async function startKaraokeServer(options?: {
       return;
     }
 
-    const stat = fs.statSync(filePath);
-    const fileSize = stat.size;
-    const range = req.headers.range;
+    const fileSize = fs.statSync(filePath).size;
+    const range = parseByteRange(req.headers.range, fileSize);
+
+    if (range === 'unsatisfiable') {
+      res.writeHead(416, { 'Content-Range': `bytes */${fileSize}` });
+      res.end();
+      return;
+    }
 
     if (range) {
-      const [startStr, endStr] = range.replace(/bytes=/, '').split('-');
-      const start = parseInt(startStr, 10);
-      const end = endStr ? parseInt(endStr, 10) : fileSize - 1;
-      const chunkSize = end - start + 1;
-
       res.writeHead(206, {
-        'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+        'Content-Range': `bytes ${range.start}-${range.end}/${fileSize}`,
         'Accept-Ranges': 'bytes',
-        'Content-Length': chunkSize,
+        'Content-Length': range.end - range.start + 1,
         'Content-Type': 'video/mp4',
       });
-      fs.createReadStream(filePath, { start, end }).pipe(res);
     } else {
       res.writeHead(200, {
+        'Accept-Ranges': 'bytes',
         'Content-Length': fileSize,
         'Content-Type': 'video/mp4',
       });
-      fs.createReadStream(filePath).pipe(res);
     }
+    // pipeline fecha o arquivo quando o navegador aborta a requisicao (a cada seek do <video>);
+    // com .pipe() cada aborto deixava um descritor de arquivo aberto
+    pipeline(fs.createReadStream(filePath, range ? range : undefined), res, () => {});
   };
 
   app.get('/api/media/:videoId', (req, res) => {
@@ -917,6 +958,10 @@ export async function startKaraokeServer(options?: {
       res.status(400).json({ error: 'Payload de gravação inválido.' });
       return;
     }
+    if (!db.getUserById(parsed.data.userId)) {
+      res.status(404).json({ error: 'Perfil de usuário não encontrado.' });
+      return;
+    }
     try {
       fs.mkdirSync(RECORDINGS_DIR, { recursive: true });
       const ext = parsed.data.mimeType.includes('ogg')
@@ -925,7 +970,7 @@ export async function startKaraokeServer(options?: {
           ? 'm4a'
           : 'webm';
       const fileName = `${Date.now()}-${crypto.randomUUID().slice(0, 8)}.${ext}`;
-      const base64Body = parsed.data.audioBase64.replace(/^data:[^;]+;base64,/, '');
+      const base64Body = parsed.data.audioBase64.replace(/^data:[^,]*;base64,/, '');
       fs.writeFileSync(path.join(RECORDINGS_DIR, fileName), Buffer.from(base64Body, 'base64'));
 
       const record = db.createRecording({

@@ -61,6 +61,14 @@ function playTurnAlertTone(): void {
   }
 }
 
+interface WakeLockSentinelLike {
+  release: () => Promise<void>;
+  addEventListener?: (type: 'release', listener: () => void) => void;
+}
+
+// Abaixo deste tempo o gesto conta como "toque" (liga e mantem); acima, como "segurar para cantar"
+const TAP_TO_LOCK_MS = 350;
+
 export function MobileApp() {
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [selectedUserId, setSelectedUserId] = useState<string | null>(
@@ -90,7 +98,7 @@ export function MobileApp() {
     position: number;
   } | null>(null);
 
-  // Microfone estilo WhatsApp (standby conectado + segurar para cantar + travar)
+  // Microfone: conectado em espera + toque para ligar/silenciar + segurar para transmitir
   const [micConnected, setMicConnected] = useState(false);
   const [isHoldingMic, setIsHoldingMic] = useState(false);
   const [isMicLocked, setIsMicLocked] = useState(false);
@@ -101,6 +109,8 @@ export function MobileApp() {
   const [echoCancellation, setEchoCancellation] = useState(true);
   const [noiseSuppression, setNoiseSuppression] = useState(false);
   const [rtcStatus, setRtcStatus] = useState<string>('Desconectado');
+  // null = ainda nao tentou; false = o navegador nao consegue manter a tela ligada
+  const [screenAwakeOk, setScreenAwakeOk] = useState<boolean | null>(null);
   const [adminFeedback, setAdminFeedback] = useState<string | null>(null);
   const [myVoteStars, setMyVoteStars] = useState<number>(0);
   const [reactionCooldown, setReactionCooldown] = useState(false);
@@ -119,7 +129,15 @@ export function MobileApp() {
   const meterTimerRef = useRef<number | null>(null);
   const reconnectRtcTimerRef = useRef<number | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
-  const wakeLockRef = useRef<{ release: () => Promise<void> } | null>(null);
+  const wakeLockRef = useRef<WakeLockSentinelLike | null>(null);
+  const wakeLockRequestedAtRef = useRef(0);
+  const mutedCheckTimerRef = useRef<number | null>(null);
+  const recoveringMicRef = useRef(false);
+  const negIdRef = useRef<string | null>(null);
+  const answeredByRef = useRef<string | null>(null);
+  const lastPongAtRef = useRef(Date.now());
+  const rttMsRef = useRef(45);
+  const holdStartedAtRef = useRef<number | null>(null);
 
   const micConnectedRef = useRef(false);
   const isTransmittingRef = useRef(false);
@@ -127,6 +145,9 @@ export function MobileApp() {
   const selectedUserNameRef = useRef<string>('Smartphone');
   const negotiateWebRtcRef = useRef<(() => Promise<void>) | null>(null);
   const recoverMicrophoneRef = useRef<(() => Promise<void>) | null>(null);
+  const disconnectMicrophoneRef = useRef<(() => void) | null>(null);
+  const requestScreenWakeLockRef = useRef<(() => Promise<void>) | null>(null);
+  const scheduleMutedCheckRef = useRef<(() => void) | null>(null);
 
   const nameId = useId();
   const waId = useId();
@@ -134,6 +155,7 @@ export function MobileApp() {
 
   const isTransmitting = micConnected && (isHoldingMic || isMicLocked);
   isTransmittingRef.current = isTransmitting;
+  rttMsRef.current = rttMs;
 
   useEffect(() => {
     selectedUserIdRef.current = selectedUserId;
@@ -182,16 +204,57 @@ export function MobileApp() {
     }
   }, [isTransmitting, micConnected, rttMs]);
 
+  // Mantem a tela ligada enquanto o microfone esta conectado. Se a tela bloquear, o navegador
+  // suspende a pagina e o sistema corta o microfone — por isso o lock e reobtido sempre que cai.
   const requestScreenWakeLock = useCallback(async () => {
     const navWithWake = navigator as Navigator & {
-      wakeLock?: { request: (type: 'screen') => Promise<{ release: () => Promise<void> }> };
+      wakeLock?: { request: (type: 'screen') => Promise<WakeLockSentinelLike> };
     };
-    if (!navWithWake.wakeLock) return;
-    try {
-      wakeLockRef.current = await navWithWake.wakeLock.request('screen');
-    } catch {
-      // Navegador ou bateria pode recusar WakeLock sem quebrar o audio
+    if (!navWithWake.wakeLock) {
+      setScreenAwakeOk(false);
+      return;
     }
+    if (wakeLockRef.current || document.visibilityState !== 'visible') return;
+    wakeLockRequestedAtRef.current = Date.now();
+    try {
+      const sentinel = await navWithWake.wakeLock.request('screen');
+      if (!micConnectedRef.current) {
+        void sentinel.release().catch(() => {});
+        return;
+      }
+      wakeLockRef.current = sentinel;
+      setScreenAwakeOk(true);
+      sentinel.addEventListener?.('release', () => {
+        if (wakeLockRef.current !== sentinel) return;
+        wakeLockRef.current = null;
+        // O sistema pode liberar o lock sozinho (economia de bateria, troca de aba). Reobtem,
+        // com um intervalo minimo para nao entrar em loop se o sistema recusar repetidamente.
+        if (
+          micConnectedRef.current &&
+          document.visibilityState === 'visible' &&
+          Date.now() - wakeLockRequestedAtRef.current > 2000
+        ) {
+          void requestScreenWakeLockRef.current?.();
+        }
+      });
+    } catch {
+      // Navegador ou economia de bateria recusou: o audio segue, mas a tela pode apagar
+      setScreenAwakeOk(false);
+    }
+  }, []);
+  requestScreenWakeLockRef.current = requestScreenWakeLock;
+
+  const sendMicStatus = useCallback((micActive: boolean) => {
+    wsRef.current?.send({
+      type: 'mobile:mic-status',
+      payload: {
+        peerId: peerIdRef.current,
+        micActive,
+        latencyMs: rttMsRef.current + 25,
+        userId: selectedUserIdRef.current ?? undefined,
+        userName: selectedUserNameRef.current,
+      },
+    });
   }, []);
 
   // Conexao WebSocket + ping de latencia + alertas de sua vez + auto-reconexao WebRTC
@@ -204,8 +267,25 @@ export function MobileApp() {
 
     const unsubConn = ws.onConnectionChange((connected) => {
       setWsConnected(connected);
-      if (connected && micConnectedRef.current && micStreamRef.current) {
-        void negotiateWebRtcRef.current?.();
+      if (!connected) return;
+      lastPongAtRef.current = Date.now();
+      if (micConnectedRef.current && micStreamRef.current) {
+        // O servidor perdeu o estado deste aparelho na reconexao: reenvia
+        wsRef.current?.send({
+          type: 'mobile:mic-status',
+          payload: {
+            peerId: peerIdRef.current,
+            micActive: isTransmittingRef.current,
+            latencyMs: rttMsRef.current + 25,
+            userId: selectedUserIdRef.current ?? undefined,
+            userName: selectedUserNameRef.current,
+          },
+        });
+        // O audio (WebRTC) e ponto a ponto e sobrevive a uma queda do WebSocket.
+        // So renegocia se o audio realmente caiu, para nao cortar a voz a toa.
+        if (pcRef.current?.connectionState !== 'connected') {
+          void negotiateWebRtcRef.current?.();
+        }
       }
     });
 
@@ -234,12 +314,17 @@ export function MobileApp() {
       }
 
       if (msg.type === 'rtc:pong') {
+        lastPongAtRef.current = Date.now();
         const measured = Math.max(5, Math.round((Date.now() - msg.sentAt) / 2));
         setRttMs(measured);
         return;
       }
 
       if (msg.type === 'rtc:answer' && pcRef.current) {
+        // Resposta de uma tentativa antiga, ou de um segundo computador aberto como host
+        if (msg.negId !== undefined && msg.negId !== negIdRef.current) return;
+        if (answeredByRef.current !== null) return;
+        answeredByRef.current = msg.from;
         await pcRef.current
           .setRemoteDescription(new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit))
           .catch(() => {});
@@ -247,6 +332,8 @@ export function MobileApp() {
       }
 
       if (msg.type === 'rtc:ice' && pcRef.current && msg.candidate) {
+        if (msg.negId !== undefined && msg.negId !== negIdRef.current) return;
+        if (answeredByRef.current !== null && msg.from !== answeredByRef.current) return;
         await pcRef.current
           .addIceCandidate(new RTCIceCandidate(msg.candidate as RTCIceCandidateInit))
           .catch(() => {});
@@ -255,8 +342,21 @@ export function MobileApp() {
 
     ws.connect();
 
+    let lastTickAt = Date.now();
     const pingInterval = window.setInterval(() => {
-      ws.send({ type: 'rtc:ping', from: peerIdRef.current, sentAt: Date.now() });
+      const now = Date.now();
+      // Se os timers ficaram suspensos (tela bloqueada / app em segundo plano), nao conta como silencio
+      if (now - lastTickAt > 9000) lastPongAtRef.current = now;
+      lastTickAt = now;
+
+      // Socket "zumbi": aberto, mas o servidor nao responde ha mais de 10 s. Acontece quando o
+      // celular troca de rede ou volta do bloqueio e a conexao morre sem evento de fechamento.
+      if (ws.isOpen() && now - lastPongAtRef.current > 10_000) {
+        lastPongAtRef.current = now;
+        ws.reconnectNow();
+        return;
+      }
+      ws.send({ type: 'rtc:ping', from: peerIdRef.current, sentAt: now });
     }, 3000);
 
     return () => {
@@ -275,23 +375,40 @@ export function MobileApp() {
   }, [selectedUser?.id, selectedUser?.name]);
 
   const disconnectMicrophone = useCallback(() => {
+    const wasConnected = micConnectedRef.current;
     micConnectedRef.current = false;
     isTransmittingRef.current = false;
+    holdStartedAtRef.current = null;
     if (reconnectRtcTimerRef.current !== null) {
       window.clearTimeout(reconnectRtcTimerRef.current);
       reconnectRtcTimerRef.current = null;
+    }
+    if (mutedCheckTimerRef.current !== null) {
+      window.clearTimeout(mutedCheckTimerRef.current);
+      mutedCheckTimerRef.current = null;
     }
     if (meterTimerRef.current !== null) {
       window.clearInterval(meterTimerRef.current);
       meterTimerRef.current = null;
     }
-    void wakeLockRef.current?.release().catch(() => {});
+    const sentinel = wakeLockRef.current;
     wakeLockRef.current = null;
-    micStreamRef.current?.getTracks().forEach((t) => t.stop());
+    void sentinel?.release().catch(() => {});
+    micStreamRef.current?.getTracks().forEach((t) => {
+      t.onended = null;
+      t.onmute = null;
+      t.onunmute = null;
+      t.stop();
+    });
     micStreamRef.current = null;
-    pcRef.current?.close();
+    const pc = pcRef.current;
     pcRef.current = null;
-    void audioCtxRef.current?.close();
+    if (pc) {
+      pc.onconnectionstatechange = null;
+      pc.onicecandidate = null;
+      pc.close();
+    }
+    void audioCtxRef.current?.close().catch(() => {});
     audioCtxRef.current = null;
 
     setMicConnected(false);
@@ -300,28 +417,49 @@ export function MobileApp() {
     setMicLevel(0);
     setRtcStatus('Desconectado');
 
-    wsRef.current?.send({
-      type: 'mobile:mic-status',
-      payload: {
-        peerId: peerIdRef.current,
-        micActive: false,
-        latencyMs: rttMs + 25,
-        userId: selectedUserIdRef.current ?? undefined,
-        userName: selectedUserNameRef.current,
-      },
-    });
-  }, [rttMs]);
+    if (wasConnected) sendMicStatus(false);
+  }, [sendMicStatus]);
 
-  useEffect(() => () => disconnectMicrophone(), [disconnectMicrophone]);
+  disconnectMicrophoneRef.current = disconnectMicrophone;
+
+  // Libera microfone e conexoes SOMENTE ao sair da pagina. (Antes este efeito dependia da
+  // latencia medida e desligava o microfone toda vez que o ping variava.)
+  useEffect(() => () => disconnectMicrophoneRef.current?.(), []);
 
   const negotiateWebRtc = useCallback(async () => {
     const stream = micStreamRef.current;
     if (!stream || !micConnectedRef.current) return;
 
-    pcRef.current?.close();
+    if (reconnectRtcTimerRef.current !== null) {
+      window.clearTimeout(reconnectRtcTimerRef.current);
+      reconnectRtcTimerRef.current = null;
+    }
+    const previous = pcRef.current;
+    if (previous) {
+      previous.onconnectionstatechange = null;
+      previous.onicecandidate = null;
+      previous.close();
+    }
+
     const pc = new RTCPeerConnection({ iceServers: [] });
     pcRef.current = pc;
+    const negId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    negIdRef.current = negId;
+    answeredByRef.current = null;
     setRtcStatus('Conectando ao palco...');
+
+    // Refaz a negociacao se, apos o prazo, esta mesma conexao ainda nao estiver de pe
+    const scheduleRenegotiate = (delayMs: number) => {
+      if (reconnectRtcTimerRef.current !== null) {
+        window.clearTimeout(reconnectRtcTimerRef.current);
+      }
+      reconnectRtcTimerRef.current = window.setTimeout(() => {
+        reconnectRtcTimerRef.current = null;
+        if (!micConnectedRef.current || pcRef.current !== pc) return;
+        if (pc.connectionState === 'connected') return;
+        void negotiateWebRtcRef.current?.();
+      }, delayMs);
+    };
 
     stream.getAudioTracks().forEach((track) => {
       // Perfil musical: evita o codec/OS tratar notas sustentadas como ruido
@@ -331,44 +469,59 @@ export function MobileApp() {
     });
 
     pc.onicecandidate = (event) => {
-      if (event.candidate) {
+      if (event.candidate && pcRef.current === pc) {
         wsRef.current?.send({
           type: 'rtc:ice',
           from: peerIdRef.current,
           to: 'host',
           candidate: event.candidate.toJSON(),
+          negId,
         });
       }
     };
 
     pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'connected') {
-        setRtcStatus('Pronto (0 ms para ativar)');
-      } else if (
-        micConnectedRef.current &&
-        (pc.connectionState === 'disconnected' || pc.connectionState === 'failed')
-      ) {
-        setRtcStatus('Reconectando áudio...');
+      if (pcRef.current !== pc || !micConnectedRef.current) return;
+      const state = pc.connectionState;
+      if (state === 'connected') {
         if (reconnectRtcTimerRef.current !== null) {
           window.clearTimeout(reconnectRtcTimerRef.current);
+          reconnectRtcTimerRef.current = null;
         }
-        reconnectRtcTimerRef.current = window.setTimeout(() => {
-          void negotiateWebRtcRef.current?.();
-        }, 1200);
+        setRtcStatus('Conectado ao palco');
+      } else if (state === 'failed') {
+        setRtcStatus('Reconectando áudio...');
+        scheduleRenegotiate(300);
+      } else if (state === 'disconnected') {
+        // Oscilacao de Wi-Fi: o WebRTC costuma se recuperar sozinho em poucos segundos.
+        // Derrubar e refazer a conexao de imediato e o que causava cortes na voz.
+        setRtcStatus('Sinal instável — recuperando...');
+        scheduleRenegotiate(4000);
       }
     };
 
-    const offer = await pc.createOffer({ offerToReceiveAudio: false, offerToReceiveVideo: false });
-    await pc.setLocalDescription(offer);
+    try {
+      const offer = await pc.createOffer({ offerToReceiveAudio: false, offerToReceiveVideo: false });
+      await pc.setLocalDescription(offer);
+      if (pcRef.current !== pc) return;
 
-    wsRef.current?.send({
-      type: 'rtc:offer',
-      from: peerIdRef.current,
-      to: 'host',
-      sdp: offer,
-      userId: selectedUserIdRef.current ?? undefined,
-      userName: selectedUserNameRef.current,
-    });
+      wsRef.current?.send({
+        type: 'rtc:offer',
+        from: peerIdRef.current,
+        to: 'host',
+        sdp: offer,
+        negId,
+        userId: selectedUserIdRef.current ?? undefined,
+        userName: selectedUserNameRef.current,
+      });
+    } catch {
+      // Cai no temporizador abaixo e tenta de novo
+    }
+
+    // Se o computador nao responder (pagina do palco fechada/recarregando, oferta perdida), tenta de novo
+    if (pcRef.current === pc && pc.connectionState !== 'connected') {
+      scheduleRenegotiate(8000);
+    }
   }, []);
 
   negotiateWebRtcRef.current = negotiateWebRtc;
@@ -378,13 +531,14 @@ export function MobileApp() {
       window.clearInterval(meterTimerRef.current);
       meterTimerRef.current = null;
     }
-    void audioCtxRef.current?.close();
+    void audioCtxRef.current?.close().catch(() => {});
 
     const AudioCtx =
       window.AudioContext ||
       (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
     const ctx = new AudioCtx({ latencyHint: 'playback' });
     audioCtxRef.current = ctx;
+    void ctx.resume().catch(() => {});
 
     const src = ctx.createMediaStreamSource(stream);
     const analyser = ctx.createAnalyser();
@@ -431,11 +585,14 @@ export function MobileApp() {
         track.onmute = () => {
           if (micConnectedRef.current) {
             setRtcStatus('Sistema silenciou o microfone temporariamente...');
+            scheduleMutedCheckRef.current?.();
           }
         };
         track.onunmute = () => {
           if (micConnectedRef.current) {
-            setRtcStatus('Pronto (0 ms para ativar)');
+            setRtcStatus(
+              pcRef.current?.connectionState === 'connected' ? 'Conectado ao palco' : 'Conectando ao palco...',
+            );
           }
         };
       }
@@ -446,12 +603,22 @@ export function MobileApp() {
   );
 
   const recoverMicrophone = useCallback(async () => {
-    if (!micConnectedRef.current) return;
+    if (!micConnectedRef.current || recoveringMicRef.current) return;
+    recoveringMicRef.current = true;
     try {
       const newStream = await captureAudioStream(echoCancellation, noiseSuppression);
+      if (!micConnectedRef.current) {
+        newStream.getTracks().forEach((t) => t.stop());
+        return;
+      }
       const oldStream = micStreamRef.current;
       micStreamRef.current = newStream;
-      oldStream?.getTracks().forEach((t) => t.stop());
+      oldStream?.getTracks().forEach((t) => {
+        t.onended = null;
+        t.onmute = null;
+        t.onunmute = null;
+        t.stop();
+      });
 
       setupLocalMeter(newStream);
 
@@ -465,8 +632,27 @@ export function MobileApp() {
       }
     } catch {
       setRtcStatus('Toque no botão para reativar o microfone');
+    } finally {
+      recoveringMicRef.current = false;
     }
   }, [captureAudioStream, echoCancellation, negotiateWebRtc, noiseSuppression, setupLocalMeter]);
+
+  // Em alguns aparelhos (principalmente iPhone) o sistema deixa a faixa "muda" depois de uma
+  // interrupcao e nunca dispara o retorno. Se continuar muda, captura o microfone de novo.
+  const scheduleMutedCheck = useCallback(() => {
+    if (mutedCheckTimerRef.current !== null) {
+      window.clearTimeout(mutedCheckTimerRef.current);
+    }
+    mutedCheckTimerRef.current = window.setTimeout(() => {
+      mutedCheckTimerRef.current = null;
+      if (!micConnectedRef.current || document.visibilityState !== 'visible') return;
+      const track = micStreamRef.current?.getAudioTracks()[0];
+      if (!track || track.readyState === 'ended' || track.muted) {
+        void recoverMicrophoneRef.current?.();
+      }
+    }, 2500);
+  }, []);
+  scheduleMutedCheckRef.current = scheduleMutedCheck;
 
   recoverMicrophoneRef.current = recoverMicrophone;
 
@@ -476,9 +662,17 @@ export function MobileApp() {
       if (document.visibilityState !== 'visible' || !micConnectedRef.current) return;
       void requestScreenWakeLock();
       void audioCtxRef.current?.resume().catch(() => {});
+      // Mede a conexao na hora, sem esperar o proximo ciclo de ping
+      wsRef.current?.send({ type: 'rtc:ping', from: peerIdRef.current, sentAt: Date.now() });
       const track = micStreamRef.current?.getAudioTracks()[0];
       if (!track || track.readyState === 'ended') {
         void recoverMicrophoneRef.current?.();
+      } else if (track.muted) {
+        scheduleMutedCheckRef.current?.();
+      }
+      const state = pcRef.current?.connectionState;
+      if (state !== 'connected' && state !== 'connecting') {
+        void negotiateWebRtcRef.current?.();
       }
     };
     document.addEventListener('visibilitychange', onVisibilityChange);
@@ -522,7 +716,12 @@ export function MobileApp() {
       const newStream = await captureAudioStream(echo, noise);
       const oldStream = micStreamRef.current;
       micStreamRef.current = newStream;
-      oldStream?.getTracks().forEach((t) => t.stop());
+      oldStream?.getTracks().forEach((t) => {
+        t.onended = null;
+        t.onmute = null;
+        t.onunmute = null;
+        t.stop();
+      });
       setupLocalMeter(newStream);
 
       const newTrack = newStream.getAudioTracks()[0];
@@ -537,33 +736,43 @@ export function MobileApp() {
     }
   };
 
-  // Handlers do botao estilo WhatsApp (segurar para cantar)
+  // Botao principal: toque rapido liga/desliga o microfone (fica ligado sem segurar);
+  // manter pressionado transmite so enquanto o dedo estiver no botao.
   const handleHoldStart = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.preventDefault();
     if (!micConnected) {
-      void connectMicrophone(false);
+      void connectMicrophone(true);
       return;
     }
+    void audioCtxRef.current?.resume().catch(() => {});
     if (isMicLocked) {
-      // Se estava travado, tocar destrava
+      // Estava ligado direto: tocar silencia
+      holdStartedAtRef.current = null;
       setIsMicLocked(false);
       setIsHoldingMic(false);
+      navigator.vibrate?.(20);
       return;
     }
     e.currentTarget.setPointerCapture?.(e.pointerId);
-    void audioCtxRef.current?.resume().catch(() => {});
     const track = micStreamRef.current?.getAudioTracks()[0];
     if (!track || track.readyState === 'ended') {
       void recoverMicrophone();
     }
+    holdStartedAtRef.current = performance.now();
     setIsHoldingMic(true);
     navigator.vibrate?.(25);
   };
 
   const handleHoldEnd = (e: React.PointerEvent<HTMLButtonElement>) => {
     e.preventDefault();
-    if (!isMicLocked) {
-      setIsHoldingMic(false);
+    const startedAt = holdStartedAtRef.current;
+    holdStartedAtRef.current = null;
+    if (startedAt === null) return;
+    setIsHoldingMic(false);
+    // Toque curto = deixar ligado. Cancelamentos do sistema (pointercancel) nunca travam.
+    if (e.type === 'pointerup' && performance.now() - startedAt < TAP_TO_LOCK_MS) {
+      setIsMicLocked(true);
+      navigator.vibrate?.([30, 40, 30]);
     }
   };
 
@@ -1127,25 +1336,33 @@ export function MobileApp() {
                 <>
                   <button
                     type="button"
-                    onClick={() => void connectMicrophone(false)}
+                    onClick={() => void connectMicrophone(true)}
                     className="flex h-36 w-36 flex-col items-center justify-center rounded-full border-4 border-fuchsia-500 bg-fuchsia-600/20 font-bold text-white shadow-xl shadow-fuchsia-600/20 transition active:scale-95"
                   >
                     <Mic className="mb-1.5 h-12 w-12" aria-hidden="true" />
                     <span className="px-3 text-xs uppercase tracking-wider">Conectar Microfone</span>
                   </button>
                   <p className="mt-4 text-xs text-slate-400">
-                    Toque para liberar o microfone. Depois, <strong>segure para cantar</strong> (estilo WhatsApp) ou <strong>trave ligado</strong>.
+                    Toque para ligar o microfone — ele <strong>fica ligado sem precisar segurar</strong>. Depois, toque no botão para silenciar ou religar.
                   </p>
                 </>
               ) : (
                 <>
-                  {/* Botao Segurar para Cantar (Push-to-Talk 0ms) */}
+                  {/* Botao principal: toque liga/desliga, segurar transmite so enquanto pressionado */}
                   <button
                     type="button"
                     onPointerDown={handleHoldStart}
                     onPointerUp={handleHoldEnd}
                     onPointerCancel={handleHoldEnd}
                     onContextMenu={(e) => e.preventDefault()}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        if (!e.repeat) handleToggleLock();
+                      }
+                    }}
+                    aria-pressed={isTransmitting}
+                    aria-label={isTransmitting ? 'Silenciar microfone' : 'Ligar microfone'}
                     className={`flex h-40 w-40 touch-none select-none flex-col items-center justify-center rounded-full border-4 font-bold transition ${
                       isTransmitting
                         ? 'scale-105 border-emerald-400 bg-emerald-500/25 text-emerald-100 shadow-2xl shadow-emerald-500/35'
@@ -1159,10 +1376,10 @@ export function MobileApp() {
                     )}
                     <span className="px-3 text-xs uppercase tracking-wider">
                       {isMicLocked
-                        ? 'Ao Vivo (Travado)'
+                        ? 'Ao Vivo — toque p/ silenciar'
                         : isHoldingMic
                           ? 'Transmitindo...'
-                          : 'Segure p/ Cantar'}
+                          : 'Toque p/ ligar'}
                     </span>
                   </button>
 
@@ -1180,12 +1397,12 @@ export function MobileApp() {
                       {isMicLocked ? (
                         <>
                           <LockOpen className="h-4 w-4" aria-hidden="true" />
-                          Destravar (modo segurar)
+                          Silenciar microfone
                         </>
                       ) : (
                         <>
                           <Lock className="h-4 w-4" aria-hidden="true" />
-                          Travar Ligado
+                          Deixar ligado
                         </>
                       )}
                     </button>
@@ -1203,9 +1420,15 @@ export function MobileApp() {
 
                   <p className="mt-2.5 text-[11px] text-slate-400">
                     {isMicLocked
-                      ? 'Microfone travado ao vivo. Toque no botão acima ou em Destravar para silenciar.'
-                      : 'Segure o botão enquanto canta e solte nas pausas para zerar ruído e microfonia.'}
+                      ? 'Microfone ligado direto. Toque no botão para silenciar nas pausas.'
+                      : 'Toque uma vez para deixar ligado, ou segure o botão para transmitir só enquanto pressiona.'}
                   </p>
+                  {screenAwakeOk === false && (
+                    <p className="mt-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-2 text-[11px] text-amber-200">
+                      Este navegador não consegue manter a tela ligada. Se a tela bloquear, o celular corta o
+                      microfone: aumente o tempo de bloqueio automático nas configurações enquanto canta.
+                    </p>
+                  )}
                 </>
               )}
 

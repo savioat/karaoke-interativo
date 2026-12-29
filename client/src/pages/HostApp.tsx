@@ -86,10 +86,21 @@ function detectIntroEndSec(song: CatalogSong | null): number {
 function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onloadend = () => resolve(String(reader.result || ''));
+    reader.onloadend = () => {
+      // Envia so o conteudo base64: o prefixo "data:audio/webm;codecs=opus;base64," contem
+      // "=" e corrompia a gravacao ao ser decodificado no servidor
+      const dataUrl = String(reader.result || '');
+      resolve(dataUrl.slice(dataUrl.indexOf(',') + 1));
+    };
     reader.onerror = reject;
     reader.readAsDataURL(blob);
   });
+}
+
+interface HostRtcPeer {
+  pc: RTCPeerConnection;
+  negId: string | undefined;
+  dropTimer: number | null;
 }
 
 export function HostApp() {
@@ -121,7 +132,9 @@ export function HostApp() {
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioEngineRef = useRef<KaraokeAudioEngine | null>(null);
   const wsClientRef = useRef<KaraokeWsClient | null>(null);
-  const rtcPeersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
+  const rtcPeersRef = useRef<Map<string, HostRtcPeer>>(new Map());
+  const scoringItemIdRef = useRef<string | null>(null);
+  const advancingQueueRef = useRef(false);
   const remoteHandlersRef = useRef<{
     play: () => Promise<void>;
     pause: () => void;
@@ -272,62 +285,114 @@ export function HostApp() {
       }
 
       if (msg.type === 'rtc:offer') {
-        try {
-          if (videoRef.current) {
-            await engine.init(videoRef.current);
+        const peerId = msg.from;
+        const negId = msg.negId;
+
+        // Fecha a conexao anterior deste celular sem deixar seus eventos derrubarem a nova
+        const previous = rtcPeersRef.current.get(peerId);
+        if (previous) {
+          previous.pc.onconnectionstatechange = null;
+          previous.pc.ontrack = null;
+          previous.pc.onicecandidate = null;
+          previous.pc.close();
+          if (previous.dropTimer !== null) window.clearTimeout(previous.dropTimer);
+        }
+
+        const pc = new RTCPeerConnection({ iceServers: [] });
+        const entry: HostRtcPeer = { pc, negId, dropTimer: null };
+        // Registrado de forma sincrona: candidatos ICE que chegarem logo apos a oferta ja encontram o pc
+        rtcPeersRef.current.set(peerId, entry);
+        const isCurrent = () => rtcPeersRef.current.get(peerId) === entry;
+
+        const engineReady = videoRef.current ? engine.init(videoRef.current) : Promise.resolve();
+
+        pc.ontrack = (event) => {
+          const stream = event.streams[0] ?? new MediaStream([event.track]);
+          // Buffer de jitter minimo: reduz o atraso da voz na rede local
+          try {
+            (event.receiver as RTCRtpReceiver & { jitterBufferTarget?: number | null }).jitterBufferTarget = 0;
+          } catch {
+            // Navegador sem suporte a jitterBufferTarget
           }
-          const existing = rtcPeersRef.current.get(msg.from);
-          existing?.close();
+          void engineReady
+            .then(() => {
+              if (!isCurrent()) return;
+              const isReconnect = engine.hasMobileStream(peerId);
+              engine.attachMobileStream(peerId, stream);
+              if (!isReconnect) {
+                showToast(`📱 Microfone de ${msg.userName || 'Smartphone'} conectado ao vivo!`);
+              }
+            })
+            .catch((err) => console.error('[Host WebRTC] Falha ao iniciar motor de áudio:', err));
+        };
 
-          const pc = new RTCPeerConnection({ iceServers: [] });
-          rtcPeersRef.current.set(msg.from, pc);
+        pc.onicecandidate = (event) => {
+          if (event.candidate) {
+            ws.send({
+              type: 'rtc:ice',
+              from: hostPeerId,
+              to: peerId,
+              candidate: event.candidate.toJSON(),
+              negId,
+            });
+          }
+        };
 
-          pc.ontrack = (event) => {
-            const stream = event.streams[0];
-            if (stream) {
-              engine.attachMobileStream(msg.from, stream);
-              showToast(`📱 Microfone de ${msg.userName || 'Smartphone'} conectado ao vivo!`);
-            }
-          };
+        pc.onconnectionstatechange = () => {
+          if (!isCurrent()) return;
+          const state = pc.connectionState;
+          if (entry.dropTimer !== null) {
+            window.clearTimeout(entry.dropTimer);
+            entry.dropTimer = null;
+          }
+          if (state === 'failed' || state === 'closed') {
+            engine.detachMobileStream(peerId);
+            rtcPeersRef.current.delete(peerId);
+          } else if (state === 'disconnected') {
+            // "disconnected" e transitorio (oscilacao do Wi-Fi) e costuma se recuperar sozinho.
+            // So libera o microfone se a conexao nao voltar nem for renegociada pelo celular.
+            entry.dropTimer = window.setTimeout(() => {
+              if (isCurrent() && pc.connectionState !== 'connected') {
+                engine.detachMobileStream(peerId);
+                rtcPeersRef.current.delete(peerId);
+                pc.close();
+              }
+            }, 12_000);
+          }
+        };
 
-          pc.onicecandidate = (event) => {
-            if (event.candidate) {
-              ws.send({
-                type: 'rtc:ice',
-                from: hostPeerId,
-                to: msg.from,
-                candidate: event.candidate.toJSON(),
-              });
-            }
-          };
-
-          pc.onconnectionstatechange = () => {
-            if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-              engine.detachMobileStream(msg.from);
-              rtcPeersRef.current.delete(msg.from);
-            }
-          };
-
+        try {
+          // Sem await antes do setRemoteDescription: addIceCandidate posteriores entram na fila do pc
           await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp as RTCSessionDescriptionInit));
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
+          if (!isCurrent()) return;
 
           ws.send({
             type: 'rtc:answer',
             from: hostPeerId,
-            to: msg.from,
+            to: peerId,
             sdp: answer,
+            negId,
           });
         } catch (err) {
           console.error('[Host WebRTC] Erro ao aceitar microfone do smartphone:', err);
+          if (isCurrent()) {
+            engine.detachMobileStream(peerId);
+            rtcPeersRef.current.delete(peerId);
+            pc.close();
+          }
         }
         return;
       }
 
       if (msg.type === 'rtc:ice') {
-        const pc = rtcPeersRef.current.get(msg.from);
-        if (pc && msg.candidate) {
-          await pc.addIceCandidate(new RTCIceCandidate(msg.candidate as RTCIceCandidateInit)).catch(() => {});
+        const entry = rtcPeersRef.current.get(msg.from);
+        // Ignora candidatos de uma negociacao anterior (negId diferente)
+        if (entry && msg.candidate && (msg.negId === undefined || msg.negId === entry.negId)) {
+          await entry.pc
+            .addIceCandidate(new RTCIceCandidate(msg.candidate as RTCIceCandidateInit))
+            .catch(() => {});
         }
       }
     });
@@ -338,8 +403,10 @@ export function HostApp() {
       unsubConn();
       unsubMsg();
       ws.close();
-      for (const pc of rtcPeersRef.current.values()) {
-        pc.close();
+      for (const entry of rtcPeersRef.current.values()) {
+        if (entry.dropTimer !== null) window.clearTimeout(entry.dropTimer);
+        entry.pc.onconnectionstatechange = null;
+        entry.pc.close();
       }
       rtcPeersRef.current.clear();
       engine.dispose();
@@ -357,10 +424,14 @@ export function HostApp() {
       setPreparedSong(null);
       setMediaError(null);
       setIsPlaying(false);
+      setPreparingMedia(false);
       return;
     }
 
     let cancelled = false;
+    // Descarta a midia da musica anterior: sem isso um "play" remoto durante o download
+    // tocava (e pontuava) a musica antiga para o novo cantor
+    setPreparedSong((prev) => (prev && prev.videoId === currentVideoId ? prev : null));
     setPreparingMedia(true);
     setMediaError(null);
 
@@ -552,7 +623,10 @@ export function HostApp() {
     await engine.resume();
 
     if (video.paused) {
-      if (video.currentTime < 1) {
+      // Inicia a pontuacao no comeco da musica OU quando o item da fila mudou (mesma musica
+      // cantada duas vezes seguidas, ou "Pular Intro" antes do play)
+      if (video.currentTime < 1 || scoringItemIdRef.current !== room.currentItem.id) {
+        scoringItemIdRef.current = room.currentItem.id;
         engine.startScoring(
           preparedSong.song?.analysis ?? null,
           mixerSettings.pitchSemitones,
@@ -592,6 +666,7 @@ export function HostApp() {
     await engine.init(video);
     await engine.resume();
     video.currentTime = 0;
+    scoringItemIdRef.current = room.currentItem.id;
     engine.startScoring(
       preparedSong.song?.analysis ?? null,
       mixerSettings.pitchSemitones,
@@ -608,10 +683,28 @@ export function HostApp() {
     const video = videoRef.current;
     const engine = audioEngineRef.current;
     if (!targetItem || !engine) return;
+    // Evita reentrada (duplo clique, ou fim do video + comando remoto): a segunda chamada
+    // avancava a fila de novo e descartava a musica do proximo cantor
+    if (advancingQueueRef.current) return;
+    advancingQueueRef.current = true;
+    try {
+      await finishAndScore(targetItem, video, engine);
+    } finally {
+      advancingQueueRef.current = false;
+    }
+  };
 
+  const finishAndScore = async (
+    targetItem: QueueItem,
+    video: HTMLVideoElement | null,
+    engine: KaraokeAudioEngine,
+  ) => {
     video?.pause();
     setIsPlaying(false);
     engine.setStagePlaying(false);
+    // Avisa a TV (/tv) para parar o video junto com o computador
+    syncPlaybackToServer(false);
+    scoringItemIdRef.current = null;
 
     const duetResult = engine.finishDuetScoring();
     const capturedRecording = await engine.stopRecording();
@@ -833,12 +926,21 @@ export function HostApp() {
   };
 
   const handleSkipSong = async () => {
-    videoRef.current?.pause();
-    setIsPlaying(false);
-    syncPlaybackToServer(false);
-    audioEngineRef.current?.finishScoring();
-    await api.nextInQueue();
-    await refreshData();
+    if (advancingQueueRef.current) return;
+    advancingQueueRef.current = true;
+    try {
+      videoRef.current?.pause();
+      setIsPlaying(false);
+      syncPlaybackToServer(false);
+      scoringItemIdRef.current = null;
+      audioEngineRef.current?.finishScoring();
+      // Descarta a gravacao em andamento: senao ela continuava e era salva no perfil do proximo cantor
+      await audioEngineRef.current?.stopRecording();
+      await api.nextInQueue();
+      await refreshData();
+    } finally {
+      advancingQueueRef.current = false;
+    }
   };
 
   remoteHandlersRef.current = {

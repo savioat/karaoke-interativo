@@ -325,9 +325,10 @@ export type WsMessage =
   | { type: 'audience:votes'; payload: AudienceVoteSummary }
   | { type: 'tv:pitch'; payload: { liveScore: number; liveScore2: number | null; pitch: LivePitchFeedback } }
   | { type: 'tv:score-modal'; payload: { userName: string; duetUserName?: string | null; songTitle: string; total: number; grade: string; feedback: string; audienceAvg?: number | null } | null }
-  | { type: 'rtc:offer'; from: string; to: string; sdp: unknown; userId?: string; userName?: string }
-  | { type: 'rtc:answer'; from: string; to: string; sdp: unknown }
-  | { type: 'rtc:ice'; from: string; to: string; candidate: unknown }
+  // negId identifica cada tentativa de negociacao: respostas/candidatos de uma tentativa antiga sao ignorados
+  | { type: 'rtc:offer'; from: string; to: string; sdp: unknown; negId?: string; userId?: string; userName?: string }
+  | { type: 'rtc:answer'; from: string; to: string; sdp: unknown; negId?: string }
+  | { type: 'rtc:ice'; from: string; to: string; candidate: unknown; negId?: string }
   | { type: 'rtc:ping'; from: string; sentAt: number }
   | { type: 'rtc:pong'; to: string; sentAt: number; serverTime: number }
   | { type: 'playback:sync'; payload: { isPlaying: boolean; currentTimeSec: number; durationSec: number; videoId: string | null; mediaUrl?: string | null; tempoRate?: number } };

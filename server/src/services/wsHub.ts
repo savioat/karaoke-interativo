@@ -21,10 +21,14 @@ interface ClientMeta {
   micActive: boolean;
 }
 
+const HEARTBEAT_INTERVAL_MS = 15_000;
+
 export class RealtimeHub {
   private readonly wss: WebSocketServer;
   private readonly clients = new Map<string, ClientMeta>();
   private audienceVotes: AudienceVoteSummary | null = null;
+  private readonly aliveSockets = new WeakSet<WebSocket>();
+  private readonly heartbeatTimer: NodeJS.Timeout;
 
   constructor(
     server: HttpsServer | HttpServer,
@@ -33,25 +37,56 @@ export class RealtimeHub {
   ) {
     this.wss = new WebSocketServer({ server, path: '/ws' });
     this.wss.on('connection', (ws) => this.handleConnection(ws));
+
+    // Heartbeat: celulares que bloqueiam a tela ou saem do Wi-Fi nao enviam "close".
+    // Sem isso o microfone continuaria listado como conectado indefinidamente.
+    this.heartbeatTimer = setInterval(() => {
+      for (const ws of this.wss.clients) {
+        if (!this.aliveSockets.has(ws)) {
+          ws.terminate();
+          continue;
+        }
+        this.aliveSockets.delete(ws);
+        try {
+          ws.ping();
+        } catch {
+          ws.terminate();
+        }
+      }
+    }, HEARTBEAT_INTERVAL_MS);
+    this.heartbeatTimer.unref?.();
   }
 
   private handleConnection(ws: WebSocket): void {
     let registeredPeerId: string | null = null;
 
+    this.aliveSockets.add(ws);
+    ws.on('pong', () => this.aliveSockets.add(ws));
+    ws.on('error', () => {
+      // Erros de socket (ex.: reset de conexao) resultam em "close"; evita excecao nao tratada
+    });
+
     ws.on('message', (raw) => {
+      this.aliveSockets.add(ws);
       try {
         const msg = JSON.parse(raw.toString()) as WsMessage;
         if (msg.type === 'register') {
           registeredPeerId = msg.peerId;
+          const previous = this.clients.get(msg.peerId);
+          if (previous && previous.ws !== ws) {
+            // Reconexao do mesmo aparelho: o socket antigo esta morto ou prestes a fechar
+            previous.ws.terminate();
+          }
           this.clients.set(msg.peerId, {
             ws,
             role: msg.role,
             peerId: msg.peerId,
             userId: msg.userId ?? null,
             userName: msg.userName ?? (msg.role === 'host' ? 'Computador' : 'Smartphone'),
-            connectedAt: new Date().toISOString(),
-            latencyMs: 60,
-            micActive: false,
+            // Re-registro (troca de perfil ou reconexao) preserva o estado do microfone
+            connectedAt: previous?.connectedAt ?? new Date().toISOString(),
+            latencyMs: previous?.latencyMs ?? 60,
+            micActive: previous?.micActive ?? false,
           });
           this.broadcastRoomState();
           return;
@@ -110,7 +145,9 @@ export class RealtimeHub {
     });
 
     ws.on('close', () => {
-      if (registeredPeerId) {
+      // So remove se este socket ainda for o dono do registro: numa reconexao rapida o novo
+      // socket registra o mesmo peerId antes do "close" do antigo chegar.
+      if (registeredPeerId && this.clients.get(registeredPeerId)?.ws === ws) {
         this.clients.delete(registeredPeerId);
         this.broadcastRoomState();
       }
@@ -266,6 +303,10 @@ export class RealtimeHub {
   }
 
   public close(): void {
+    clearInterval(this.heartbeatTimer);
+    for (const ws of this.wss.clients) {
+      ws.terminate();
+    }
     this.wss.close();
   }
 }

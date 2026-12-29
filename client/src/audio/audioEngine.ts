@@ -765,6 +765,10 @@ export class KaraokeAudioEngine {
     this.mobileSources.set(peerId, { stream, source, analyser, sinkEl });
   }
 
+  public hasMobileStream(peerId: string): boolean {
+    return this.mobileSources.has(peerId);
+  }
+
   public detachMobileStream(peerId: string): void {
     const existing = this.mobileSources.get(peerId);
     if (!existing) return;
