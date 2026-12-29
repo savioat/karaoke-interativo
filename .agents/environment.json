@@ -1,0 +1,13 @@
+{
+  "install": "npm ci --no-audit --no-fund && if [ -f node_modules/ffmpeg-static/install.js ] && [ ! -x node_modules/ffmpeg-static/ffmpeg ]; then (cd node_modules/ffmpeg-static && node install.js); fi && mkdir -p .runtime/bin && if [ ! -x .runtime/bin/yt-dlp ] && ! command -v yt-dlp >/dev/null 2>&1; then arch=$(uname -m); os=$(uname -s); case \"${os}-${arch}\" in Darwin-*) asset=yt-dlp_macos ;; Linux-aarch64|Linux-arm64) asset=yt-dlp_linux_aarch64 ;; *) asset=yt-dlp_linux ;; esac; curl -fsSL \"https://github.com/yt-dlp/yt-dlp/releases/latest/download/${asset}\" -o .runtime/bin/yt-dlp.tmp && chmod +x .runtime/bin/yt-dlp.tmp && mv .runtime/bin/yt-dlp.tmp .runtime/bin/yt-dlp; fi && npm run build",
+  "terminals": [
+    {
+      "name": "Backend",
+      "command": "npm run dev"
+    },
+    {
+      "name": "Frontend",
+      "command": "npm run dev:client"
+    }
+  ]
+}
