@@ -135,6 +135,8 @@ export function HostApp() {
   const rtcPeersRef = useRef<Map<string, HostRtcPeer>>(new Map());
   const scoringItemIdRef = useRef<string | null>(null);
   const advancingQueueRef = useRef(false);
+  // Item escolhido em "Tocar agora": toca sozinho assim que a midia terminar de preparar
+  const autoPlayItemIdRef = useRef<string | null>(null);
   const remoteHandlersRef = useRef<{
     play: () => Promise<void>;
     pause: () => void;
@@ -476,6 +478,24 @@ export function HostApp() {
       cancelled = true;
     };
   }, [currentItemId, currentVideoId]);
+
+  // "Tocar agora": inicia a reproducao quando a musica escolhida estiver no palco e pronta
+  const preparedVideoId = preparedSong?.videoId ?? null;
+  useEffect(() => {
+    const wanted = autoPlayItemIdRef.current;
+    if (!wanted) return;
+    if (currentItemId !== wanted) {
+      // O palco mudou para outra musica (pulo, remocao): cancela o play automatico
+      if (currentItemId !== null && !advancingQueueRef.current) autoPlayItemIdRef.current = null;
+      return;
+    }
+    if (preparingMedia || !preparedVideoId || preparedVideoId !== currentVideoId) return;
+    autoPlayItemIdRef.current = null;
+    // Mesma musica da anterior (mesmo arquivo): volta ao inicio em vez de continuar do meio
+    const video = videoRef.current;
+    if (video && video.currentTime > 0) video.currentTime = 0;
+    void remoteHandlersRef.current?.play();
+  }, [currentItemId, currentVideoId, preparedVideoId, preparingMedia]);
 
   // Controla musica ambiente (Filler Music) automaticamente nos intervalos
   useEffect(() => {
@@ -999,6 +1019,25 @@ export function HostApp() {
     }
   };
 
+  // Interrompe a musica do palco (sem nota) e coloca a escolhida para tocar imediatamente
+  const handlePlayNow = async (item: QueueItem) => {
+    if (advancingQueueRef.current) return;
+    try {
+      await api.reorderQueue({ itemId: item.id, action: 'top' });
+    } catch (err) {
+      showToast((err as Error).message);
+      return;
+    }
+    autoPlayItemIdRef.current = item.id;
+    try {
+      await handleSkipSong();
+      showToast(`▶️ Tocando agora: ${item.title}`);
+    } catch (err) {
+      autoPlayItemIdRef.current = null;
+      showToast((err as Error).message);
+    }
+  };
+
   const selectedUser = users.find((u) => u.id === selectedUserId) ?? null;
 
   return (
@@ -1476,6 +1515,19 @@ export function HostApp() {
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-0.5">
+                        <button
+                          type="button"
+                          title={
+                            room.currentItem
+                              ? 'Tocar esta agora (interrompe a música atual, sem nota)'
+                              : 'Tocar esta agora'
+                          }
+                          aria-label={`Tocar ${item.title} agora`}
+                          onClick={() => void handlePlayNow(item)}
+                          className="rounded-lg p-1 text-emerald-400 hover:bg-emerald-500/20 hover:text-emerald-200"
+                        >
+                          <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
                         {idx > 0 && (
                           <>
                             <button
